@@ -1,0 +1,998 @@
+package net.officefloor.build.deployer;
+
+import java.io.IOException;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.stream.Stream;
+
+import net.officefloor.cloud.cloudformation.AfterDeploymentAsk;
+import net.officefloor.cloud.cloudformation.AfterDeploymentContext;
+import net.officefloor.cloud.cloudformation.AfterDeploymentWork;
+import net.officefloor.cloud.cloudformation.CloudFormationTemplate;
+import net.officefloor.cloud.cloudformation.FrontDoor;
+import net.officefloor.cloud.cloudformation.Upload;
+import software.amazon.awssdk.awscore.client.builder.AwsClientBuilder;
+import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
+import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.Capability;
+import software.amazon.awssdk.services.cloudformation.model.ChangeSetStatus;
+import software.amazon.awssdk.services.cloudformation.model.ChangeSetType;
+import software.amazon.awssdk.services.cloudformation.model.CloudFormationException;
+import software.amazon.awssdk.services.cloudformation.model.DescribeChangeSetResponse;
+import software.amazon.awssdk.services.cloudformation.model.Output;
+import software.amazon.awssdk.services.cloudformation.model.Parameter;
+import software.amazon.awssdk.services.cloudformation.model.StackEvent;
+import software.amazon.awssdk.services.cloudformation.model.StackResourceSummary;
+import software.amazon.awssdk.services.dsql.DsqlClient;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.NoSuchBucketException;
+import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
+import software.amazon.awssdk.services.s3.model.ObjectIdentifier;
+import software.amazon.awssdk.services.ssm.SsmClient;
+import software.amazon.awssdk.services.ssm.model.ParameterNotFoundException;
+import software.amazon.awssdk.services.ssm.model.ParameterType;
+
+/**
+ * <p>
+ * Deploys an application into an AWS account from the files the key command,
+ * <code>officebuild:assemble</code>, writes, and removes it again.
+ * <p>
+ * Plain CloudFormation, through change sets, from Java. No SAM, CDK or AWS
+ * command line. Secrets go to Parameter Store and are never logged.
+ *
+ * @author Daniel Sagenschneider
+ */
+public class Deployer {
+
+	/**
+	 * Largest template sent in the request. Larger ones are uploaded first.
+	 */
+	private static final int MAX_TEMPLATE_BODY = 51_200;
+
+	/**
+	 * Key of the code stack's output naming its bucket.
+	 */
+	static final String CODE_BUCKET_OUTPUT = "CodeBucketName";
+
+	private static final SecureRandom RANDOM = new SecureRandom();
+
+	/**
+	 * What to deploy, and where.
+	 */
+	public static class Configuration {
+
+		private final Path deployment;
+
+		private final String application;
+
+		private final Region region;
+
+		private final AwsAccess access;
+
+		private final Map<String, Path> artifacts = new HashMap<>();
+
+		private Function<String, Optional<String>> providedSecrets = (name) -> Optional.empty();
+
+		private Function<AfterDeploymentAsk, Optional<String>> answers = (ask) -> Optional.empty();
+
+		private Consumer<String> progress = (message) -> {
+		};
+
+		private Duration pollInterval = Duration.ofSeconds(5);
+
+		private Duration stackTimeout = Duration.ofMinutes(60);
+
+		/**
+		 * Instantiate.
+		 *
+		 * @param deployment  Directory the key command wrote the deployment to.
+		 * @param application Name of the application, naming its stacks: lower case
+		 *                    letters, digits and hyphens, starting with a letter.
+		 * @param region      Region of the application. Stacks of
+		 *                    <code>us-east-1</code> go there.
+		 * @param access      {@link AwsAccess}.
+		 */
+		public Configuration(Path deployment, String application, Region region, AwsAccess access) {
+			if ((application == null) || !application.matches("[a-z][a-z0-9-]{0,39}")) {
+				throw new IllegalArgumentException("Application name must be lower case letters, digits and hyphens,"
+						+ " starting with a letter, at most 40: " + application);
+			}
+			this.deployment = deployment;
+			this.application = application;
+			this.region = region;
+			this.access = access;
+		}
+
+		/**
+		 * Gives a component's built artifact: the code archive of a function, or
+		 * the folder of a front end's files.
+		 *
+		 * @param component Name of the component.
+		 * @param artifact  Path of the artifact.
+		 * @return <code>this</code>.
+		 */
+		public Configuration artifact(String component, Path artifact) {
+			this.artifacts.put(component, artifact);
+			return this;
+		}
+
+		/**
+		 * Gives the secrets the application needs provided, such as a provider's
+		 * app secret. Never logged.
+		 *
+		 * @param providedSecrets Obtains a secret's value by its name.
+		 * @return <code>this</code>.
+		 */
+		public Configuration providedSecrets(Function<String, Optional<String>> providedSecrets) {
+			this.providedSecrets = providedSecrets;
+			return this;
+		}
+
+		/**
+		 * Gives the person's answers to what the work after deployment asks, such
+		 * as the first administrator's password. Held in memory only, never saved
+		 * or logged.
+		 *
+		 * @param answers Obtains the answer to an {@link AfterDeploymentAsk}, or
+		 *                empty when the person gives none.
+		 * @return <code>this</code>.
+		 */
+		public Configuration answers(Function<AfterDeploymentAsk, Optional<String>> answers) {
+			this.answers = answers;
+			return this;
+		}
+
+		/**
+		 * Receives what the deployer is doing, to show the person.
+		 *
+		 * @param progress Receives each step.
+		 * @return <code>this</code>.
+		 */
+		public Configuration progress(Consumer<String> progress) {
+			this.progress = progress;
+			return this;
+		}
+
+		/**
+		 * Specifies how often to check on CloudFormation, and how long a stack may
+		 * take.
+		 *
+		 * @param pollInterval How often to check.
+		 * @param stackTimeout Longest a stack may take, as CloudFront can take
+		 *                     many minutes.
+		 * @return <code>this</code>.
+		 */
+		public Configuration timing(Duration pollInterval, Duration stackTimeout) {
+			this.pollInterval = pollInterval;
+			this.stackTimeout = stackTimeout;
+			return this;
+		}
+	}
+
+	/**
+	 * What was deployed.
+	 */
+	public static class Result {
+
+		private final String address;
+
+		private final Map<String, String> stackNames;
+
+		private final Map<String, Map<String, String>> outputs;
+
+		private Result(String address, Map<String, String> stackNames, Map<String, Map<String, String>> outputs) {
+			this.address = address;
+			this.stackNames = Collections.unmodifiableMap(stackNames);
+			this.outputs = Collections.unmodifiableMap(outputs);
+		}
+
+		/**
+		 * Obtains the application's address.
+		 *
+		 * @return Address, or empty if the application has no front door.
+		 */
+		public Optional<String> getAddress() {
+			return Optional.ofNullable(this.address);
+		}
+
+		/**
+		 * Obtains the names of the deployed stacks.
+		 *
+		 * @return Stack names by stack key.
+		 */
+		public Map<String, String> getStackNames() {
+			return this.stackNames;
+		}
+
+		/**
+		 * Obtains the outputs of the deployed stacks.
+		 *
+		 * @return Outputs by stack key.
+		 */
+		public Map<String, Map<String, String>> getOutputs() {
+			return this.outputs;
+		}
+	}
+
+	private final Configuration configuration;
+
+	/**
+	 * Instantiate.
+	 *
+	 * @param configuration {@link Configuration}.
+	 */
+	public Deployer(Configuration configuration) {
+		this.configuration = configuration;
+	}
+
+	/**
+	 * Obtains the name of a stack.
+	 *
+	 * @param application Name of the application.
+	 * @param stackKey    Key of the stack.
+	 * @return Name of the stack.
+	 */
+	public static String stackName(String application, String stackKey) {
+		return CloudFormationTemplate.MAIN_STACK.equals(stackKey) ? application
+				: application + "-" + stackKey.toLowerCase(Locale.ROOT);
+	}
+
+	/**
+	 * Obtains the name of the stack holding the uploaded code.
+	 *
+	 * @param application Name of the application.
+	 * @return Name of the stack.
+	 */
+	public static String codeStackName(String application) {
+		return application + "-code";
+	}
+
+	/*
+	 * ============================ Deploy ==================================
+	 */
+
+	/**
+	 * Deploys the application.
+	 *
+	 * @return {@link Result}.
+	 * @throws Exception If fails to deploy.
+	 */
+	public Result deploy() throws Exception {
+		Manifest manifest = Manifest.read(this.configuration.deployment);
+		this.checkArtifacts(manifest);
+		this.checkProvidedSecrets(manifest);
+		Map<String, String> answers = this.ask(manifest.afterDeployments, this.deployedContext(manifest));
+
+		// Code first, as the stacks are given where it is
+		Map<String, String> parameters = new HashMap<>();
+		boolean isCode = manifest.uploads.stream().anyMatch((upload) -> Upload.LAMBDA_CODE.equals(upload.getType()));
+		boolean isCodeParameter = manifest.stacks.stream()
+				.anyMatch((stack) -> stack.parameters.contains("CodeBucket"));
+		String codeBucket = null;
+		if (isCode || isCodeParameter) {
+			codeBucket = this.ensureCodeBucket();
+			parameters.put("CodeBucket", codeBucket);
+			for (Upload upload : manifest.uploads) {
+				if (Upload.LAMBDA_CODE.equals(upload.getType())) {
+					parameters.put((String) upload.getSettings().get(Upload.PARAMETER),
+							this.uploadCode(codeBucket, upload.getComponent()));
+				}
+			}
+		}
+
+		// Stacks, in order, each given the outputs of those before
+		Map<String, String> stackNames = new LinkedHashMap<>();
+		Map<String, Map<String, String>> outputs = new LinkedHashMap<>();
+		String address = null;
+		for (Manifest.Stack stack : manifest.stacks) {
+			String name = stackName(this.configuration.application, stack.key);
+			stackNames.put(stack.key, name);
+			Region region = this.region(stack);
+			Map<String, String> given = new LinkedHashMap<>();
+			for (Map<String, String> input : stack.inputs) {
+				String value = outputs.getOrDefault(input.get("Stack"), Map.of()).get(input.get("Output"));
+				if (value == null) {
+					throw new IllegalStateException("Stack " + input.get("Stack") + " gave no output "
+							+ input.get("Output") + " for " + stack.key);
+				}
+				given.put(input.get("Parameter"), value);
+			}
+			Map<String, String> existingOutputs = this.existingOutputs(region, name);
+			for (String parameter : stack.parameters) {
+				if (parameters.containsKey(parameter)) {
+					given.put(parameter, parameters.get(parameter));
+				} else if (FrontDoor.ORIGIN_PARAMETER.equals(parameter)
+						&& existingOutputs.containsKey(FrontDoor.ADDRESS_OUTPUT)) {
+					given.put(parameter, existingOutputs.get(FrontDoor.ADDRESS_OUTPUT));
+				} else if (!stack.parameterDefaults.containsKey(parameter)) {
+					throw new IllegalStateException(
+							"Nothing gives parameter " + parameter + " of stack " + stack.key);
+				}
+			}
+			Map<String, String> stackOutputs = this.deployStack(region, name, stack.templateBody, given, codeBucket);
+
+			// The application's address, given back once CloudFront gives it
+			if (stack.parameters.contains(FrontDoor.ORIGIN_PARAMETER)
+					&& stackOutputs.containsKey(FrontDoor.ADDRESS_OUTPUT)) {
+				address = stackOutputs.get(FrontDoor.ADDRESS_OUTPUT);
+				if (!address.equals(given.get(FrontDoor.ORIGIN_PARAMETER))) {
+					this.configuration.progress.accept("Giving the application its address " + address);
+					given.put(FrontDoor.ORIGIN_PARAMETER, address);
+					stackOutputs = this.deployStack(region, name, stack.templateBody, given, codeBucket);
+				}
+			}
+			outputs.put(stack.key, stackOutputs);
+		}
+
+		// Secrets, then the work CloudFormation cannot do
+		this.writeSecrets(manifest);
+		AfterDeploymentContext context = this.context(manifest, outputs.getOrDefault(CloudFormationTemplate.MAIN_STACK,
+				Map.of()), address, answers);
+		for (AfterDeploymentWork work : manifest.afterDeployments) {
+			this.configuration.progress.accept("Running " + work.getId());
+			work.run(context);
+		}
+
+		// Files, once their buckets exist
+		for (Upload upload : manifest.uploads) {
+			if (Upload.FILES.equals(upload.getType())) {
+				String output = (String) upload.getSettings().get(Upload.OUTPUT);
+				String bucket = outputs.values().stream().map((stackOutputs) -> stackOutputs.get(output))
+						.filter((value) -> value != null).findFirst().orElseThrow(() -> new IllegalStateException(
+								"No stack gave output " + output + " for the files of " + upload.getComponent()));
+				@SuppressWarnings("unchecked")
+				List<String> exclude = (List<String>) upload.getSettings().getOrDefault(Upload.EXCLUDE, List.of());
+				this.uploadFiles(bucket, upload.getComponent(), exclude);
+			}
+		}
+
+		this.configuration.progress.accept(
+				(address != null) ? "Deployed " + this.configuration.application + " at " + address
+						: "Deployed " + this.configuration.application);
+		return new Result(address, stackNames, outputs);
+	}
+
+	/**
+	 * Runs one type of work after deployment again on the deployed application,
+	 * with further settings, asking what it needs. Such as adding a user.
+	 *
+	 * @param type    Type of the work, such as <code>cognito-users</code>.
+	 * @param further Further settings for the work, such as what to do.
+	 * @throws Exception If fails, or the application is not deployed or has no
+	 *                   such work.
+	 */
+	public void run(String type, Map<String, Object> further) throws Exception {
+		Manifest manifest = Manifest.read(this.configuration.deployment);
+		AfterDeploymentWork work = manifest.afterDeployments.stream().filter((candidate) -> type.equals(candidate.getType()))
+				.findFirst().orElseThrow(() -> new IllegalStateException(
+						this.configuration.application + " has no work of type " + type));
+		AfterDeploymentContext deployed = this.deployedContext(manifest);
+		if (deployed == null) {
+			throw new IllegalStateException(this.configuration.application + " is not deployed. Deploy it first");
+		}
+		AfterDeploymentWork again = work.with(further);
+		Map<String, String> answers = this.ask(List.of(again), deployed);
+		this.configuration.progress.accept("Running " + work.getId());
+		again.run(this.context(manifest, this.mainOutputs(manifest), this.address(manifest), answers));
+	}
+
+	/**
+	 * Asks the person what the work after deployment needs, checking each
+	 * answer before anything is changed. Answers are never logged.
+	 */
+	private Map<String, String> ask(List<AfterDeploymentWork> works, AfterDeploymentContext deployed)
+			throws Exception {
+		Map<String, String> answers = new HashMap<>();
+		for (AfterDeploymentWork work : works) {
+			for (AfterDeploymentAsk ask : work.getAsks(deployed)) {
+				if (answers.containsKey(ask.getName())) {
+					continue; // asked once only
+				}
+				String answer = this.configuration.answers.apply(ask).filter((value) -> !value.isEmpty())
+						.orElse(ask.getDefaultAnswer());
+				if (answer == null) {
+					continue;
+				}
+				String problem = ask.check(answer);
+				if (problem != null) {
+					throw new IllegalArgumentException(ask.getQuestion() + ": " + problem);
+				}
+				answers.put(ask.getName(), answer);
+			}
+		}
+		return answers;
+	}
+
+	/**
+	 * Obtains the outputs of the application's main stack, as deployed.
+	 */
+	private Map<String, String> mainOutputs(Manifest manifest) {
+		for (Manifest.Stack stack : manifest.stacks) {
+			if (CloudFormationTemplate.MAIN_STACK.equals(stack.key)) {
+				return this.existingOutputs(this.region(stack), stackName(this.configuration.application, stack.key));
+			}
+		}
+		return Map.of();
+	}
+
+	/**
+	 * Obtains the application's address, as deployed.
+	 */
+	private String address(Manifest manifest) {
+		return this.mainOutputs(manifest).get(FrontDoor.ADDRESS_OUTPUT);
+	}
+
+	/**
+	 * Creates the {@link AfterDeploymentContext} of what is already deployed.
+	 *
+	 * @return {@link AfterDeploymentContext}, or <code>null</code> if the
+	 *         application is not yet deployed.
+	 */
+	private AfterDeploymentContext deployedContext(Manifest manifest) {
+		Map<String, String> outputs = this.mainOutputs(manifest);
+		return outputs.isEmpty() ? null
+				: this.context(manifest, outputs, outputs.get(FrontDoor.ADDRESS_OUTPUT), Map.of());
+	}
+
+	private Region region(Manifest.Stack stack) {
+		return (stack.region == null) ? this.configuration.region : Region.of(stack.region);
+	}
+
+	private <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C> C client(B builder, Region region) {
+		return this.configuration.access.configure(builder, region).build();
+	}
+
+	private boolean isEmulator() {
+		return this.configuration.access.getEndpoint().isPresent();
+	}
+
+	private S3Client s3() {
+		return this.client(S3Client.builder().forcePathStyle(this.isEmulator()), this.configuration.region);
+	}
+
+	/**
+	 * Checks every component to upload has its artifact, before changing
+	 * anything.
+	 */
+	private void checkArtifacts(Manifest manifest) {
+		for (Upload upload : manifest.uploads) {
+			Path artifact = this.configuration.artifacts.get(upload.getComponent());
+			boolean isFolder = Upload.FILES.equals(upload.getType());
+			if ((artifact == null) || (isFolder ? !Files.isDirectory(artifact) : !Files.isRegularFile(artifact))) {
+				throw new IllegalStateException("No built " + (isFolder ? "folder" : "code archive")
+						+ " given for component " + upload.getComponent() + ". Build it first");
+			}
+		}
+	}
+
+	/**
+	 * Checks every secret to provide is given or already kept, before changing
+	 * anything.
+	 */
+	private void checkProvidedSecrets(Manifest manifest) {
+		List<String> missing = new ArrayList<>();
+		try (SsmClient ssm = this.client(SsmClient.builder(), this.configuration.region)) {
+			for (Manifest.Secret secret : manifest.secrets) {
+				if ((secret.source == CloudFormationTemplate.SecretSource.PROVIDED)
+						&& this.configuration.providedSecrets.apply(secret.name).isEmpty()
+						&& !isParameter(ssm, manifest.parameterName(secret.name))) {
+					missing.add(secret.name + " (" + secret.description + ")");
+				}
+			}
+		}
+		if (!missing.isEmpty()) {
+			throw new IllegalStateException("Secrets must be provided: " + String.join(", ", missing));
+		}
+	}
+
+	private static boolean isParameter(SsmClient ssm, String name) {
+		try {
+			ssm.getParameter((request) -> request.name(name));
+			return true;
+		} catch (ParameterNotFoundException ex) {
+			return false;
+		}
+	}
+
+	/**
+	 * Ensures the stack holding the uploaded code exists.
+	 *
+	 * @return Name of its bucket.
+	 */
+	private String ensureCodeBucket() throws Exception {
+		Map<String, Object> bucket = new LinkedHashMap<>();
+		bucket.put("Type", "AWS::S3::Bucket");
+		bucket.put("Properties", Map.of("PublicAccessBlockConfiguration",
+				Map.of("BlockPublicAcls", true, "BlockPublicPolicy", true, "IgnorePublicAcls", true,
+						"RestrictPublicBuckets", true),
+				"OwnershipControls", Map.of("Rules", List.of(Map.of("ObjectOwnership", "BucketOwnerEnforced"))),
+				"BucketEncryption", Map.of("ServerSideEncryptionConfiguration",
+						List.of(Map.of("ServerSideEncryptionByDefault", Map.of("SSEAlgorithm", "AES256")))),
+				"LifecycleConfiguration", Map.of("Rules", List.of(Map.of("Id", "abort-unfinished-uploads", "Status",
+						"Enabled", "AbortIncompleteMultipartUpload", Map.of("DaysAfterInitiation", 1))))));
+		Map<String, Object> policy = Map.of("Type", "AWS::S3::BucketPolicy", "Properties", Map.of("Bucket",
+				Map.of("Ref", "CodeBucket"), "PolicyDocument",
+				Map.of("Version", "2012-10-17", "Statement",
+						List.of(Map.of("Sid", "TlsOnly", "Effect", "Deny", "Principal", "*", "Action", "s3:*",
+								"Resource",
+								List.of(Map.of("Fn::GetAtt", List.of("CodeBucket", "Arn")),
+										Map.of("Fn::Sub", "${CodeBucket.Arn}/*")),
+								"Condition", Map.of("Bool", Map.of("aws:SecureTransport", "false")))))));
+		Map<String, Object> template = new LinkedHashMap<>();
+		template.put("AWSTemplateFormatVersion", "2010-09-09");
+		template.put("Description", "Code uploaded for " + this.configuration.application + " by OfficeBuild");
+		template.put("Resources", Map.of("CodeBucket", bucket, "CodeBucketPolicy", policy));
+		template.put("Outputs", Map.of(CODE_BUCKET_OUTPUT, Map.of("Value", Map.of("Ref", "CodeBucket"))));
+		String body = new tools.jackson.databind.ObjectMapper().writeValueAsString(template);
+		Map<String, String> outputs = this.deployStack(this.configuration.region,
+				codeStackName(this.configuration.application), body, Map.of(), null);
+		return outputs.get(CODE_BUCKET_OUTPUT);
+	}
+
+	/**
+	 * Uploads a component's code archive, named by its content, so a change of
+	 * code changes the stack.
+	 *
+	 * @return Key of the code.
+	 */
+	private String uploadCode(String bucket, String component) throws Exception {
+		Path archive = this.configuration.artifacts.get(component);
+		String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(archive)));
+		String key = "code/" + component + "/" + hash + ".zip";
+		try (S3Client s3 = this.s3()) {
+			try {
+				s3.headObject((request) -> request.bucket(bucket).key(key));
+				this.configuration.progress.accept("Code of " + component + " already uploaded");
+			} catch (NoSuchKeyException ex) {
+				this.configuration.progress.accept("Uploading code of " + component);
+				s3.putObject((request) -> request.bucket(bucket).key(key).contentType("application/zip"),
+						RequestBody.fromFile(archive));
+			} catch (software.amazon.awssdk.services.s3.model.S3Exception ex) {
+				if (ex.statusCode() != 404) {
+					throw ex;
+				}
+				this.configuration.progress.accept("Uploading code of " + component);
+				s3.putObject((request) -> request.bucket(bucket).key(key).contentType("application/zip"),
+						RequestBody.fromFile(archive));
+			}
+		}
+		return key;
+	}
+
+	/**
+	 * Obtains the outputs of a stack, if it exists.
+	 */
+	private Map<String, String> existingOutputs(Region region, String name) {
+		try (CloudFormationClient cloudFormation = this.client(CloudFormationClient.builder(), region)) {
+			software.amazon.awssdk.services.cloudformation.model.Stack stack = describe(cloudFormation, name);
+			return (stack == null) ? Map.of() : outputs(stack);
+		}
+	}
+
+	private static software.amazon.awssdk.services.cloudformation.model.Stack describe(
+			CloudFormationClient cloudFormation, String name) {
+		try {
+			List<software.amazon.awssdk.services.cloudformation.model.Stack> stacks = cloudFormation
+					.describeStacks((request) -> request.stackName(name)).stacks();
+			return stacks.isEmpty() ? null : stacks.get(0);
+		} catch (CloudFormationException ex) {
+			if (String.valueOf(ex.getMessage()).contains("does not exist")) {
+				return null;
+			}
+			throw ex;
+		}
+	}
+
+	private static Map<String, String> outputs(software.amazon.awssdk.services.cloudformation.model.Stack stack) {
+		Map<String, String> outputs = new LinkedHashMap<>();
+		for (Output output : stack.outputs()) {
+			outputs.put(output.outputKey(), output.outputValue());
+		}
+		return outputs;
+	}
+
+	/**
+	 * Deploys a stack through a change set.
+	 *
+	 * @return Outputs of the stack.
+	 */
+	private Map<String, String> deployStack(Region region, String name, String templateBody,
+			Map<String, String> parameters, String codeBucket) throws Exception {
+		try (CloudFormationClient cloudFormation = this.client(CloudFormationClient.builder(), region)) {
+
+			// A stack that failed to be created cannot be updated, so starts again
+			software.amazon.awssdk.services.cloudformation.model.Stack existing = describe(cloudFormation, name);
+			if ((existing != null) && existing.stackStatusAsString().endsWith("_IN_PROGRESS")) {
+				this.configuration.progress.accept("Waiting for " + name + " to finish changing");
+				existing = this.awaitStack(cloudFormation, name, false);
+			}
+			if ((existing != null) && List.of("ROLLBACK_COMPLETE", "ROLLBACK_FAILED", "DELETE_FAILED")
+					.contains(existing.stackStatusAsString())) {
+				this.configuration.progress.accept("Removing " + name + ", which failed to be created");
+				cloudFormation.deleteStack((request) -> request.stackName(name));
+				this.awaitDeleted(cloudFormation, name);
+				existing = null;
+			}
+			ChangeSetType type = (existing == null) ? ChangeSetType.CREATE : ChangeSetType.UPDATE;
+
+			// Template, sent or uploaded if large
+			String templateUrl = null;
+			if ((templateBody.length() > MAX_TEMPLATE_BODY) && (codeBucket != null)) {
+				String key = "templates/" + name + "/"
+						+ HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+								.digest(templateBody.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+						+ ".json";
+				try (S3Client s3 = this.s3()) {
+					s3.putObject((request) -> request.bucket(codeBucket).key(key).contentType("application/json"),
+							RequestBody.fromString(templateBody));
+					templateUrl = s3.utilities().getUrl((request) -> request.bucket(codeBucket).key(key)).toString();
+				}
+			}
+			List<Parameter> given = new ArrayList<>();
+			parameters.forEach((key, value) -> given.add(Parameter.builder().parameterKey(key).parameterValue(value).build()));
+
+			// The change set
+			String changeSetName = "officecloud-" + Long.toString(System.currentTimeMillis(), 36);
+			this.configuration.progress.accept((type == ChangeSetType.CREATE ? "Creating " : "Updating ") + name);
+			String url = templateUrl;
+			cloudFormation.createChangeSet((request) -> {
+				request.stackName(name).changeSetName(changeSetName).changeSetType(type).parameters(given)
+						.capabilities(Capability.CAPABILITY_IAM, Capability.CAPABILITY_NAMED_IAM);
+				if (url != null) {
+					request.templateURL(url);
+				} else {
+					request.templateBody(templateBody);
+				}
+			});
+			DescribeChangeSetResponse changeSet = this.awaitChangeSet(cloudFormation, name, changeSetName);
+			if (changeSet.status() == ChangeSetStatus.FAILED) {
+				String reason = String.valueOf(changeSet.statusReason());
+				if (reason.contains("didn't contain changes") || reason.contains("No updates")) {
+					cloudFormation.deleteChangeSet((request) -> request.stackName(name).changeSetName(changeSetName));
+					this.configuration.progress.accept(name + " is unchanged");
+					return outputs(describe(cloudFormation, name));
+				}
+				throw new IllegalStateException("Change set of " + name + " failed: " + reason);
+			}
+
+			// Make the changes
+			cloudFormation.executeChangeSet((request) -> request.stackName(name).changeSetName(changeSetName));
+			software.amazon.awssdk.services.cloudformation.model.Stack stack = this.awaitStack(cloudFormation, name,
+					true);
+			return outputs(stack);
+		}
+	}
+
+	private DescribeChangeSetResponse awaitChangeSet(CloudFormationClient cloudFormation, String name,
+			String changeSetName) throws InterruptedException {
+		long end = System.currentTimeMillis() + this.configuration.stackTimeout.toMillis();
+		while (System.currentTimeMillis() < end) {
+			DescribeChangeSetResponse changeSet = cloudFormation
+					.describeChangeSet((request) -> request.stackName(name).changeSetName(changeSetName));
+			if ((changeSet.status() == ChangeSetStatus.CREATE_COMPLETE)
+					|| (changeSet.status() == ChangeSetStatus.FAILED)) {
+				return changeSet;
+			}
+			Thread.sleep(this.configuration.pollInterval.toMillis());
+		}
+		throw new IllegalStateException("Change set of " + name + " was not ready in time");
+	}
+
+	/**
+	 * Waits for a stack to finish changing.
+	 *
+	 * @param isDeploying Whether deploying, so anything but complete is a
+	 *                    failure, with its reasons.
+	 */
+	private software.amazon.awssdk.services.cloudformation.model.Stack awaitStack(CloudFormationClient cloudFormation,
+			String name, boolean isDeploying) throws InterruptedException {
+		long end = System.currentTimeMillis() + this.configuration.stackTimeout.toMillis();
+		while (System.currentTimeMillis() < end) {
+			software.amazon.awssdk.services.cloudformation.model.Stack stack = describe(cloudFormation, name);
+			String status = (stack == null) ? "DELETE_COMPLETE" : stack.stackStatusAsString();
+			if (!status.endsWith("_IN_PROGRESS")) {
+				if (isDeploying && !(status.equals("CREATE_COMPLETE") || status.equals("UPDATE_COMPLETE"))) {
+					throw new IllegalStateException("Stack " + name + " " + status + failures(cloudFormation, name));
+				}
+				return stack;
+			}
+			Thread.sleep(this.configuration.pollInterval.toMillis());
+		}
+		throw new IllegalStateException("Stack " + name + " did not finish in time");
+	}
+
+	private void awaitDeleted(CloudFormationClient cloudFormation, String name) throws InterruptedException {
+		software.amazon.awssdk.services.cloudformation.model.Stack stack = this.awaitStack(cloudFormation, name, false);
+		if ((stack != null) && !"DELETE_COMPLETE".equals(stack.stackStatusAsString())) {
+			throw new IllegalStateException(
+					"Stack " + name + " " + stack.stackStatusAsString() + failures(cloudFormation, name));
+		}
+	}
+
+	/**
+	 * Obtains why a stack's resources failed, from its recent events.
+	 */
+	private static String failures(CloudFormationClient cloudFormation, String name) {
+		StringBuilder reasons = new StringBuilder();
+		try {
+			for (StackEvent event : cloudFormation.describeStackEvents((request) -> request.stackName(name))
+					.stackEvents()) {
+				if (String.valueOf(event.resourceStatusAsString()).endsWith("_FAILED")) {
+					reasons.append("\n  ").append(event.logicalResourceId()).append(": ")
+							.append(event.resourceStatusReason());
+				}
+			}
+		} catch (CloudFormationException ex) {
+			// No events, such as once removed
+		}
+		return reasons.toString();
+	}
+
+	/**
+	 * Writes the secrets the stacks cannot: keys made here, and those
+	 * provided. Values are never logged.
+	 */
+	private void writeSecrets(Manifest manifest) {
+		if (manifest.secrets.isEmpty()) {
+			return;
+		}
+		try (SsmClient ssm = this.client(SsmClient.builder(), this.configuration.region)) {
+			for (Manifest.Secret secret : manifest.secrets) {
+				String name = manifest.parameterName(secret.name);
+				switch (secret.source) {
+				case GENERATED_KEY:
+					if (!isParameter(ssm, name)) {
+						this.configuration.progress.accept("Making secret " + secret.name);
+						byte[] key = new byte[32];
+						RANDOM.nextBytes(key);
+						String value = Base64.getEncoder().encodeToString(key);
+						ssm.putParameter((request) -> request.name(name).type(ParameterType.SECURE_STRING)
+								.value(value).overwrite(false));
+					}
+					break;
+				case PROVIDED:
+					Optional<String> provided = this.configuration.providedSecrets.apply(secret.name);
+					if (provided.isPresent()) {
+						this.configuration.progress.accept("Writing provided secret " + secret.name);
+						ssm.putParameter((request) -> request.name(name).type(ParameterType.SECURE_STRING)
+								.value(provided.get()).overwrite(true));
+					}
+					break;
+				case AFTER_DEPLOYMENT:
+					break; // written by the work after deployment
+				}
+			}
+		}
+	}
+
+	/**
+	 * Creates the {@link AfterDeploymentContext} for the work after deployment.
+	 */
+	private AfterDeploymentContext context(Manifest manifest, Map<String, String> mainOutputs, String address,
+			Map<String, String> answers) {
+		Deployer deployer = this;
+		return new AfterDeploymentContext() {
+
+			@Override
+			public String getSetting(String name) {
+				if (FrontDoor.ORIGIN_SETTING.equals(name)) {
+					if (address == null) {
+						throw new IllegalStateException("Application has no address, as it is not behind CloudFront");
+					}
+					return address;
+				}
+				String value = mainOutputs.get(CloudFormationTemplate.settingOutput(name));
+				if (value == null) {
+					throw new IllegalStateException("Stack gave no value for setting " + name);
+				}
+				return value;
+			}
+
+			@Override
+			public <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C> B configure(B builder) {
+				return deployer.configuration.access.configure(builder, deployer.configuration.region);
+			}
+
+			@Override
+			public Optional<URI> getEndpoint() {
+				return deployer.configuration.access.getEndpoint();
+			}
+
+			@Override
+			public String readSecret(String name) {
+				try (SsmClient ssm = deployer.client(SsmClient.builder(), deployer.configuration.region)) {
+					return ssm.getParameter((request) -> request.name(manifest.parameterName(name)).withDecryption(true))
+							.parameter().value();
+				}
+			}
+
+			@Override
+			public void writeSecret(String name, String value) {
+				try (SsmClient ssm = deployer.client(SsmClient.builder(), deployer.configuration.region)) {
+					ssm.putParameter((request) -> request.name(manifest.parameterName(name))
+							.type(ParameterType.SECURE_STRING).value(value).overwrite(true));
+				}
+			}
+
+			@Override
+			public Optional<String> getAnswer(String name) {
+				return Optional.ofNullable(answers.get(name));
+			}
+
+			@Override
+			public void progress(String message) {
+				deployer.configuration.progress.accept(message);
+			}
+		};
+	}
+
+	/**
+	 * Uploads a folder of files to a bucket.
+	 */
+	private void uploadFiles(String bucket, String component, List<String> exclude) throws IOException {
+		Path folder = this.configuration.artifacts.get(component);
+		this.configuration.progress.accept("Uploading files of " + component);
+		List<Path> files;
+		try (Stream<Path> walk = Files.walk(folder)) {
+			files = walk.filter(Files::isRegularFile).toList();
+		}
+		try (S3Client s3 = this.s3()) {
+			for (Path file : files) {
+				String key = folder.relativize(file).toString().replace('\\', '/');
+				if (exclude.stream().anyMatch(key::startsWith)) {
+					continue;
+				}
+				s3.putObject((request) -> request.bucket(bucket).key(key).contentType(contentType(key))
+						.cacheControl(cacheControl(key)), RequestBody.fromFile(file));
+			}
+		}
+	}
+
+	/**
+	 * Content types of the files a front end has.
+	 */
+	private static final Map<String, String> CONTENT_TYPES = Map.ofEntries(Map.entry("html", "text/html; charset=utf-8"),
+			Map.entry("js", "text/javascript; charset=utf-8"), Map.entry("mjs", "text/javascript; charset=utf-8"),
+			Map.entry("css", "text/css; charset=utf-8"), Map.entry("json", "application/json"),
+			Map.entry("map", "application/json"), Map.entry("webmanifest", "application/manifest+json"),
+			Map.entry("txt", "text/plain; charset=utf-8"), Map.entry("xml", "application/xml"),
+			Map.entry("svg", "image/svg+xml"), Map.entry("png", "image/png"), Map.entry("jpg", "image/jpeg"),
+			Map.entry("jpeg", "image/jpeg"), Map.entry("gif", "image/gif"), Map.entry("webp", "image/webp"),
+			Map.entry("avif", "image/avif"), Map.entry("ico", "image/x-icon"), Map.entry("woff", "font/woff"),
+			Map.entry("woff2", "font/woff2"), Map.entry("wasm", "application/wasm"), Map.entry("pdf", "application/pdf"));
+
+	static String contentType(String key) {
+		int dot = key.lastIndexOf('.');
+		String extension = (dot < 0) ? "" : key.substring(dot + 1).toLowerCase(Locale.ROOT);
+		return CONTENT_TYPES.getOrDefault(extension, "application/octet-stream");
+	}
+
+	/**
+	 * Files under <code>assets/</code> are named by their content, so are kept
+	 * for a year. Others, such as <code>index.html</code>, are checked each time,
+	 * so a new version shows straight away.
+	 */
+	static String cacheControl(String key) {
+		return key.startsWith("assets/") ? "public, max-age=31536000, immutable" : "no-cache";
+	}
+
+	/*
+	 * ============================ Destroy =================================
+	 */
+
+	/**
+	 * Removes the application: its stacks, last first, the secrets it declared,
+	 * and its uploaded code. Buckets are emptied, and the database's deletion
+	 * protection turned off, so nothing is left.
+	 *
+	 * @throws Exception If fails to remove.
+	 */
+	public void destroy() throws Exception {
+		Manifest manifest = Manifest.read(this.configuration.deployment);
+		List<Manifest.Stack> stacks = new ArrayList<>(manifest.stacks);
+		Collections.reverse(stacks);
+		for (Manifest.Stack stack : stacks) {
+			this.removeStack(this.region(stack), stackName(this.configuration.application, stack.key));
+		}
+
+		// Only the secrets the application declared
+		if (!manifest.secrets.isEmpty()) {
+			try (SsmClient ssm = this.client(SsmClient.builder(), this.configuration.region)) {
+				for (Manifest.Secret secret : manifest.secrets) {
+					try {
+						ssm.deleteParameter((request) -> request.name(manifest.parameterName(secret.name)));
+						this.configuration.progress.accept("Removed secret " + secret.name);
+					} catch (ParameterNotFoundException ex) {
+						// Already removed
+					}
+				}
+			}
+		}
+
+		this.removeStack(this.configuration.region, codeStackName(this.configuration.application));
+		this.configuration.progress.accept("Removed " + this.configuration.application);
+	}
+
+	private void removeStack(Region region, String name) throws Exception {
+		try (CloudFormationClient cloudFormation = this.client(CloudFormationClient.builder(), region)) {
+			software.amazon.awssdk.services.cloudformation.model.Stack stack = describe(cloudFormation, name);
+			if (stack == null) {
+				return;
+			}
+			if (stack.stackStatusAsString().endsWith("_IN_PROGRESS")) {
+				this.awaitStack(cloudFormation, name, false);
+			}
+
+			// What would stop the stack being removed
+			List<StackResourceSummary> resources = new ArrayList<>();
+			cloudFormation.listStackResourcesPaginator((request) -> request.stackName(name)).stackResourceSummaries()
+					.forEach(resources::add);
+			for (StackResourceSummary resource : resources) {
+				if (resource.physicalResourceId() == null) {
+					continue;
+				}
+				switch (resource.resourceType()) {
+				case "AWS::S3::Bucket":
+					this.emptyBucket(region, resource.physicalResourceId());
+					break;
+				case "AWS::DSQL::Cluster":
+					try (DsqlClient dsql = this.client(DsqlClient.builder(), region)) {
+						this.configuration.progress.accept("Turning off deletion protection of the database");
+						dsql.updateCluster((request) -> request.identifier(resource.physicalResourceId())
+								.deletionProtectionEnabled(false));
+					}
+					break;
+				default:
+					break;
+				}
+			}
+
+			this.configuration.progress.accept("Removing " + name);
+			cloudFormation.deleteStack((request) -> request.stackName(name));
+			this.awaitDeleted(cloudFormation, name);
+		}
+	}
+
+	private void emptyBucket(Region region, String bucket) {
+		try (S3Client s3 = this.client(S3Client.builder().forcePathStyle(this.isEmulator()), region)) {
+			this.configuration.progress.accept("Emptying bucket " + bucket);
+			while (true) {
+				List<ObjectIdentifier> objects = new ArrayList<>();
+				s3.listObjectVersionsPaginator((request) -> request.bucket(bucket)).forEach((page) -> {
+					page.versions().forEach((version) -> objects.add(
+							ObjectIdentifier.builder().key(version.key()).versionId(version.versionId()).build()));
+					page.deleteMarkers().forEach((marker) -> objects
+							.add(ObjectIdentifier.builder().key(marker.key()).versionId(marker.versionId()).build()));
+				});
+				if (objects.isEmpty()) {
+					return;
+				}
+				for (int start = 0; start < objects.size(); start += 1000) {
+					List<ObjectIdentifier> batch = objects.subList(start, Math.min(start + 1000, objects.size()));
+					s3.deleteObjects((request) -> request.bucket(bucket).delete((delete) -> delete.objects(batch)));
+				}
+			}
+		} catch (NoSuchBucketException ex) {
+			// Already removed
+		}
+	}
+
+}

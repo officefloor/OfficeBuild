@@ -1,0 +1,158 @@
+package net.officefloor.build.mcp;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper;
+import io.modelcontextprotocol.spec.McpSchema;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Tests <code>officebuild_mcp</code> coordinating a component's MCP server,
+ * started as a real child process.
+ *
+ * @author Daniel Sagenschneider
+ */
+public class CoordinateTest {
+
+	@TempDir
+	Path folder;
+
+	private ChildServer web;
+
+	private PasswordPage passwords;
+
+	private final List<List<String>> mavenRuns = new ArrayList<>();
+
+	private final List<String> progress = new ArrayList<>();
+
+	/**
+	 * The settings file, starting the stand in server with this JVM.
+	 */
+	static void settings(Path folder) throws Exception {
+		String java = ProcessHandle.current().info().command().orElse("java");
+		String classPath = System.getProperty("java.class.path").replace("\\", "\\\\").replace("\"", "\\\"");
+		Files.createDirectories(folder.resolve("web"));
+		Files.writeString(folder.resolve(Components.SETTINGS_FILE),
+				"{\"components\":[{\"name\":\"web\",\"folder\":\"web\",\"server\":{\"command\":\"" + java.replace("\\", "\\\\")
+						+ "\",\"args\":[\"-cp\",\"" + classPath + "\",\"" + StubComponentServer.class.getName()
+						+ "\",\"${folder}\"]}}]}");
+	}
+
+	@BeforeEach
+	public void start() throws Exception {
+		ProjectTest.backAndFront(this.folder);
+		settings(this.folder);
+		List<Components.Component> components = Components.read(this.folder);
+		this.web = ChildServer.start(components.get(0), new JacksonMcpJsonMapper(JsonMapper.builder().build()));
+		this.passwords = new PasswordPage();
+	}
+
+	@AfterEach
+	public void stop() {
+		this.web.close();
+		this.passwords.close();
+	}
+
+	private OfficeBuildTools tools(List<ComponentServer> components, List<String> problems) {
+		return new OfficeBuildTools(this.folder, (directory, arguments, environment, output) -> {
+			this.mavenRuns.add(arguments);
+			output.accept("[INFO] Application is at https://d1.cloudfront.net");
+			return 0;
+		}, this.passwords, components, problems);
+	}
+
+	private List<String> calls() throws Exception {
+		Path calls = this.folder.resolve("web/calls.txt");
+		return Files.exists(calls) ? Files.readAllLines(calls) : List.of();
+	}
+
+	@Test
+	public void readsComponents() throws Exception {
+		Components.Component web = Components.read(this.folder).get(0);
+		assertEquals("web", web.getName());
+		assertEquals(this.folder.resolve("web"), web.getFolder());
+		assertEquals(this.folder.resolve("web").toString(), web.getArguments().get(3), "${folder} given");
+		assertEquals(List.of(), Components.read(this.folder.resolve("web")), "No settings, no components");
+
+		Files.writeString(this.folder.resolve(Components.SETTINGS_FILE),
+				"{\"components\":[{\"name\":\"web\",\"folder\":\"../outside\",\"server\":{\"command\":\"x\"}}]}");
+		assertThrows(IllegalArgumentException.class, () -> Components.read(this.folder), "Only in the project");
+	}
+
+	@Test
+	public void toolsPassedThroughByComponent() throws Exception {
+		List<String> names = OfficeBuildMcp.passThrough(this.web).stream()
+				.map((specification) -> specification.tool().name()).toList();
+		assertEquals(List.of("web.greet"), names, "Only the agreement's tools left out");
+
+		McpSchema.CallToolResult greeted = OfficeBuildMcp.passThrough(this.web).get(0).callHandler().apply(null,
+				McpSchema.CallToolRequest.builder().name("web.greet").arguments(Map.of()).build());
+		assertEquals("Hello from the component", ComponentServer.text(greeted));
+	}
+
+	@Test
+	public void checkBuildsAndTestsInOrder() throws Exception {
+		OfficeBuildTools.Outcome outcome = tools(List.of(this.web), List.of()).check(Map.of(), null,
+				this.progress::add);
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals("Checked shop: built and tested web, the back end. Everything passed", outcome.getMessage());
+
+		// The component built then tested, before the back end built and tested
+		assertEquals(List.of(ComponentServer.BUILD_TOOL, ComponentServer.TEST_TOOL), calls());
+		assertEquals(List.of(List.of("-B", "install")), this.mavenRuns, "Back end with its tests");
+		assertTrue(this.progress.contains("web: working on " + ComponentServer.BUILD_TOOL), this.progress.toString());
+	}
+
+	@Test
+	public void checkStopsAtFirstFailure() throws Exception {
+		Files.writeString(this.folder.resolve("web/fail-build"), "");
+		OfficeBuildTools.Outcome outcome = tools(List.of(this.web), List.of()).check(Map.of(), null,
+				this.progress::add);
+		assertFalse(outcome.isSuccess());
+		assertEquals("Building web failed: src/App.tsx: Unexpected token", outcome.getMessage());
+		assertEquals(List.of(ComponentServer.BUILD_TOOL), calls(), "Not tested");
+		assertEquals(List.of(), this.mavenRuns, "Back end not built");
+	}
+
+	@Test
+	public void deployBuildsComponentsFirst() throws Exception {
+		OfficeBuildTools.Outcome deployed = tools(List.of(this.web), List.of()).deploy(null, null, Map.of(), null,
+				this.progress::add);
+		assertTrue(deployed.isSuccess(), deployed.getMessage());
+		assertEquals(List.of(ComponentServer.BUILD_TOOL), calls(), "Built, not tested");
+		assertEquals(2, this.mavenRuns.size(), "Back end built, then deployed");
+
+		// A failing build deploys nothing
+		Files.delete(this.folder.resolve("web/calls.txt"));
+		this.mavenRuns.clear();
+		Files.writeString(this.folder.resolve("web/fail-build"), "");
+		OfficeBuildTools.Outcome failed = tools(List.of(this.web), List.of()).deploy(null, null, Map.of(), null,
+				this.progress::add);
+		assertEquals("Building web failed: src/App.tsx: Unexpected token, so nothing was deployed", failed.getMessage());
+		assertEquals(List.of(), this.mavenRuns);
+	}
+
+	@Test
+	public void checkSaysWhatCouldNotStart() throws Exception {
+		OfficeBuildTools.Outcome outcome = tools(List.of(), List.of("The MCP server of web could not be started"))
+				.check(Map.of(), null, this.progress::add);
+		assertFalse(outcome.isSuccess());
+		assertEquals("The MCP server of web could not be started", outcome.getMessage());
+		assertEquals(List.of(), this.mavenRuns);
+	}
+
+}

@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<modelVersion>4.0.0</modelVersion>
+
+	<name>OfficeBuild BOM</name>
+	<description>OfficeBuild Bill of Materials (BOM)</description>
+
+	<groupId>net.officefloor.build</groupId>
+	<artifactId>bom</artifactId>
+	<version>${revision}</version>
+	<packaging>pom</packaging>
+	<url>https://github.com/officefloor/OfficeBuild</url>
+	<licenses>
+		<license>
+			<name>Apache License, Version 2.0</name>
+			<url>https://www.apache.org/licenses/LICENSE-2.0</url>
+			<distribution>repo</distribution>
+		</license>
+	</licenses>
+	<scm>
+		<connection>scm:git:https://github.com/officefloor/OfficeBuild.git</connection>
+		<developerConnection>scm:git:git@github.com:officefloor/OfficeBuild.git</developerConnection>
+		<url>https://github.com/officefloor/OfficeBuild</url>
+	</scm>
+	<issueManagement>
+		<system>GitHub</system>
+		<url>https://github.com/officefloor/OfficeBuild/issues</url>
+	</issueManagement>
+	<developers>
+		<developer>
+			<id>sagenschneider</id>
+			<name>Daniel Sagenschneider</name>
+			<email>daniel@officefloor.net</email>
+			<roles>
+				<role>Founder</role>
+				<role>Administrator</role>
+				<role>Developer</role>
+			</roles>
+		</developer>
+	</developers>
+	<modules>
+		<module>../</module>
+	</modules>
+	<properties>
+		<revision>1.0.0-SNAPSHOT</revision>
+		<officecloud-version>1.0.0-SNAPSHOT</officecloud-version>
+		<mcp-sdk-version>2.2.0</mcp-sdk-version>
+	</properties>
+	<dependencyManagement>
+		<dependencies>
+			<!-- ================================================ -->
+			<!-- OfficeBuild -->
+			<!-- ================================================ -->
+			<dependency>
+				<groupId>net.officefloor.build</groupId>
+				<artifactId>officebuild_deployer</artifactId>
+				<version>${revision}</version>
+			</dependency>
+			<dependency>
+				<groupId>net.officefloor.build</groupId>
+				<artifactId>officebuild-maven-plugin</artifactId>
+				<version>${revision}</version>
+			</dependency>
+			<dependency>
+				<groupId>net.officefloor.build</groupId>
+				<artifactId>officebuild_mcp</artifactId>
+				<version>${revision}</version>
+			</dependency>
+			<!-- ================================================ -->
+			<!-- MCP Java SDK, MIT -->
+			<!-- ================================================ -->
+			<dependency>
+				<groupId>io.modelcontextprotocol.sdk</groupId>
+				<artifactId>mcp-core</artifactId>
+				<version>${mcp-sdk-version}</version>
+			</dependency>
+			<dependency>
+				<groupId>io.modelcontextprotocol.sdk</groupId>
+				<artifactId>mcp-json-jackson3</artifactId>
+				<version>${mcp-sdk-version}</version>
+			</dependency>
+			<!-- ================================================ -->
+			<!-- OfficeCloud, which also brings OfficeFloor, JUnit and the AWS SDK -->
+			<!-- ================================================ -->
+			<dependency>
+				<groupId>net.officefloor.cloud</groupId>
+				<artifactId>bom</artifactId>
+				<version>${officecloud-version}</version>
+				<type>pom</type>
+				<scope>import</scope>
+			</dependency>
+		</dependencies>
+	</dependencyManagement>
+</project>

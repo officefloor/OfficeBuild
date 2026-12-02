@@ -1,0 +1,319 @@
+package net.officefloor.build.deployer;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.io.TempDir;
+
+import net.officefloor.cloud.awsemulator.AwsEmulatorExtension;
+import net.officefloor.cloud.awsemulator.UsesAwsEmulatorTest;
+import net.officefloor.cloud.cloudformation.AfterDeploymentContext;
+import net.officefloor.cloud.cloudformation.AfterDeploymentAsk;
+import net.officefloor.cloud.cloudformation.AfterDeploymentType;
+import net.officefloor.cloud.cloudformation.ApplicationAssembly;
+import net.officefloor.cloud.cloudformation.CloudFormationTemplate;
+import net.officefloor.cloud.cloudformation.FrontDoor;
+import net.officefloor.cloud.cloudformation.Upload;
+import software.amazon.awssdk.awscore.client.builder.AwsClientBuilder;
+import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
+import software.amazon.awssdk.services.ssm.SsmClient;
+import software.amazon.awssdk.services.ssm.model.ParameterNotFoundException;
+
+/**
+ * Tests the {@link Deployer} against AWS Emulator: stacks through change sets,
+ * inputs between stacks, uploaded code and files, the application's address,
+ * secrets, work after deployment, and removing everything.
+ *
+ * @author Daniel Sagenschneider
+ */
+public class DeployerTest {
+
+	private static final String APPLICATION = "deployer-test";
+
+	private static final String SECRETS_PATH = "/officecloud-deployer-test/";
+
+	private static final String ADDRESS = "https://check.example.test";
+
+	private static final String ANSWER = "a-long-enough-answer";
+
+	@RegisterExtension
+	@Order(1)
+	static final AwsEmulatorExtension emulator = new AwsEmulatorExtension();
+
+	/**
+	 * What the work after deployment saw.
+	 */
+	static final Map<String, String> seen = new ConcurrentHashMap<>();
+
+	/**
+	 * Work after deployment, reading settings and secrets, and writing one.
+	 */
+	public static class RecordWork implements AfterDeploymentType {
+
+		@Override
+		public String getType() {
+			return "deployer-test";
+		}
+
+		@Override
+		public List<AfterDeploymentAsk> getAsks(Map<String, Object> settings, AfterDeploymentContext deployed) {
+			if ("again".equals(settings.get("Mode"))) {
+				return List.of(new AfterDeploymentAsk("test.again", "Again", false, null, null));
+			}
+			return (deployed != null) ? List.of()
+					: List.of(new AfterDeploymentAsk("test.password", "Test password", true, null,
+							(answer) -> (answer.length() < 12) ? "Use at least 12 characters" : null));
+		}
+
+		@Override
+		public void run(Map<String, Object> settings, AfterDeploymentContext context) {
+			if ("again".equals(settings.get("Mode"))) {
+				seen.put("again", context.getAnswer("test.again").orElse("none"));
+				return;
+			}
+			seen.put("answer", context.getAnswer("test.password").orElse("none"));
+			seen.put("bucket", context.getSetting((String) settings.get("Setting")));
+			seen.put("origin", context.getSetting(FrontDoor.ORIGIN_SETTING));
+			seen.put("provided", context.readSecret("provided"));
+			context.writeSecret("after", "written-after");
+		}
+	}
+
+	/**
+	 * Writes the deployment, as the key command does: a stack in
+	 * <code>us-east-1</code> giving an output to the application's own.
+	 */
+	private static Path deployment(Path directory) throws Exception {
+		CloudFormationTemplate main = new CloudFormationTemplate();
+
+		// Stack before, giving an output
+		CloudFormationTemplate first = main.stack("EdgeFirst", CloudFormationTemplate.US_EAST_1);
+		first.addResource("Topic", "AWS::SNS::Topic", Map.of());
+		first.output("TopicArn", CloudFormationTemplate.ref("Topic"));
+		main.output("SeenTopic", main.input("EdgeFirst", "TopicArn"));
+
+		// Code, given by the deployer
+		main.setComponent("app");
+		main.parameter("CodeBucket", "Bucket the code is uploaded to");
+		main.parameter("CodeKeyApp", "Key of the code");
+		main.upload(Upload.LAMBDA_CODE, Map.of(Upload.PARAMETER, "CodeKeyApp"));
+		main.output("SeenCode", CloudFormationTemplate.ref("CodeKeyApp"));
+
+		// The application's address, given back once known
+		main.parameter(FrontDoor.ORIGIN_PARAMETER, "Address", FrontDoor.UNKNOWN_ORIGIN);
+		main.addResource("Files", "AWS::S3::Bucket", Map.of("Tags",
+				List.of(Map.of("Key", "origin", "Value", CloudFormationTemplate.ref(FrontDoor.ORIGIN_PARAMETER)))));
+		main.output(FrontDoor.ADDRESS_OUTPUT, ADDRESS);
+		main.output("SeenOrigin", CloudFormationTemplate.ref(FrontDoor.ORIGIN_PARAMETER));
+		main.setting("officecloud.test.bucket", CloudFormationTemplate.ref("Files"));
+
+		// Secrets, and work after deployment
+		main.secretsPath(SECRETS_PATH);
+		main.requireSecret("generated", CloudFormationTemplate.SecretSource.GENERATED_KEY, "Key");
+		main.requireSecret("provided", CloudFormationTemplate.SecretSource.PROVIDED, "Given by the person");
+		main.requireSecret("after", CloudFormationTemplate.SecretSource.AFTER_DEPLOYMENT, "Written after");
+		main.afterDeployment("test:after", "deployer-test", Map.of("Setting", "officecloud.test.bucket"));
+
+		// Front end files
+		main.setComponent("web");
+		main.addResource("WebBucket", "AWS::S3::Bucket", Map.of());
+		main.output("WebBucket", CloudFormationTemplate.ref("WebBucket"));
+		main.upload(Upload.FILES, Map.of(Upload.OUTPUT, "WebBucket", Upload.EXCLUDE, List.of(".officecloud/")));
+		main.setComponent(null);
+
+		Path written = directory.resolve("deployment");
+		ApplicationAssembly.write(main, List.of("app", "web"), written);
+		return written;
+	}
+
+	private static Deployer.Configuration configuration(Path directory, List<String> progress) throws Exception {
+		Path code = directory.resolve("app.zip");
+		Files.write(code, new byte[] { 'P', 'K', 3, 4, 1, 2, 3 });
+		Path web = directory.resolve("web");
+		Files.createDirectories(web.resolve("assets"));
+		Files.createDirectories(web.resolve(".officecloud"));
+		Files.writeString(web.resolve("index.html"), "<html>Front end</html>");
+		Files.writeString(web.resolve("assets/app-a1b2.js"), "console.log('app');");
+		Files.writeString(web.resolve(".officecloud/component.json"), "{}");
+		return new Deployer.Configuration(deployment(directory), APPLICATION, Region.US_EAST_1, emulatorAccess())
+				.artifact("app", code).artifact("web", web)
+				.providedSecrets((name) -> "provided".equals(name) ? Optional.of("provided-value") : Optional.empty())
+				.answers((ask) -> switch (ask.getName()) {
+				case "test.password" -> Optional.of(ANSWER);
+				case "test.again" -> Optional.of("again-answer");
+				default -> Optional.empty();
+				}).progress(progress::add).timing(Duration.ofMillis(100), Duration.ofMinutes(2));
+	}
+
+	private static AwsAccess emulatorAccess() {
+		return new AwsAccess() {
+
+			@Override
+			public <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C> B configure(B builder,
+					Region region) {
+				return emulator.configure(builder); // one Region in the emulator
+			}
+
+			@Override
+			public Optional<URI> getEndpoint() {
+				return Optional.of(emulator.getEndpoint());
+			}
+		};
+	}
+
+	@UsesAwsEmulatorTest
+	public void deploysThenRemovesEverything(@TempDir Path directory) throws Exception {
+		List<String> progress = new ArrayList<>();
+		Deployer deployer = new Deployer(configuration(directory, progress));
+		try {
+			Deployer.Result result = deployer.deploy();
+
+			// Stacks, the one before giving its output to the application's
+			assertEquals(Map.of("EdgeFirst", "deployer-test-edgefirst", "Main", "deployer-test"),
+					result.getStackNames());
+			Map<String, String> outputs = result.getOutputs().get("Main");
+			assertEquals(result.getOutputs().get("EdgeFirst").get("TopicArn"), outputs.get("SeenTopic"));
+
+			// Code uploaded, named by its content, and given to the stack
+			assertTrue(outputs.get("SeenCode").matches("code/app/[0-9a-f]{64}\\.zip"), outputs.get("SeenCode"));
+
+			// Address given back once known
+			assertEquals(Optional.of(ADDRESS), result.getAddress());
+			assertEquals(ADDRESS, outputs.get("SeenOrigin"), "Stack updated with its address");
+
+			// Secrets: made, provided, and written after
+			try (SsmClient ssm = emulator.client(SsmClient.builder())) {
+				String generated = ssm
+						.getParameter((request) -> request.name(SECRETS_PATH + "generated").withDecryption(true))
+						.parameter().value();
+				assertEquals(44, generated.length(), "32 random bytes");
+				assertEquals("written-after",
+						ssm.getParameter((request) -> request.name(SECRETS_PATH + "after").withDecryption(true))
+								.parameter().value());
+			}
+			assertEquals(ADDRESS, seen.get("origin"));
+			assertEquals("provided-value", seen.get("provided"));
+			assertTrue(seen.get("bucket").contains("files"), seen.get("bucket"));
+
+			// Asked before deploying, answered in memory only
+			assertEquals(ANSWER, seen.get("answer"));
+			assertFalse(String.join("\n", progress).contains(ANSWER), "Never logged");
+
+			// Run again on the deployed application, such as adding a user
+			deployer.run("deployer-test", Map.of("Mode", "again"));
+			assertEquals("again-answer", seen.get("again"));
+
+			// Front end files, without the definition, cached by name
+			try (S3Client s3 = emulator.client(S3Client.builder().forcePathStyle(true))) {
+				String bucket = outputs.get("WebBucket");
+				HeadObjectResponse page = s3.headObject((request) -> request.bucket(bucket).key("index.html"));
+				assertEquals("text/html; charset=utf-8", page.contentType());
+				assertEquals("no-cache", page.cacheControl());
+				HeadObjectResponse script = s3
+						.headObject((request) -> request.bucket(bucket).key("assets/app-a1b2.js"));
+				assertEquals("public, max-age=31536000, immutable", script.cacheControl());
+				assertThrows(NoSuchKeyException.class,
+						() -> s3.headObject((request) -> request.bucket(bucket).key(".officecloud/component.json")));
+			}
+
+			// Again, unchanged
+			progress.clear();
+			deployer.deploy();
+			assertTrue(progress.contains("deployer-test is unchanged"), progress.toString());
+			assertTrue(progress.contains("Code of app already uploaded"), progress.toString());
+			assertEquals("none", seen.get("answer"), "Already deployed, so not asked");
+
+		} finally {
+			deployer.destroy();
+		}
+
+		// Nothing left
+		try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
+			Set<String> stacks = new java.util.HashSet<>();
+			cloudFormation.listStacks().stackSummaries().stream()
+					.filter((summary) -> !summary.stackStatusAsString().equals("DELETE_COMPLETE"))
+					.forEach((summary) -> stacks.add(summary.stackName()));
+			for (String name : new String[] { "deployer-test", "deployer-test-edgefirst", "deployer-test-code" }) {
+				assertFalse(stacks.contains(name), name + " removed");
+			}
+		}
+		try (SsmClient ssm = emulator.client(SsmClient.builder())) {
+			for (String name : new String[] { "generated", "provided", "after" }) {
+				assertThrows(ParameterNotFoundException.class,
+						() -> ssm.getParameter((request) -> request.name(SECRETS_PATH + name)), name);
+			}
+		}
+	}
+
+	@UsesAwsEmulatorTest
+	public void secretToProvideMissingChangesNothing(@TempDir Path directory) throws Exception {
+		Deployer.Configuration configuration = configuration(directory, new ArrayList<>())
+				.providedSecrets((name) -> Optional.empty());
+		IllegalStateException failure = assertThrows(IllegalStateException.class,
+				() -> new Deployer(configuration).deploy());
+		assertTrue(failure.getMessage().contains("provided (Given by the person)"), failure.getMessage());
+		assertFalse(failure.getMessage().contains("provided-value"), "Never a value");
+		try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
+			assertTrue(cloudFormation.listStacks().stackSummaries().stream()
+					.filter((summary) -> !summary.stackStatusAsString().equals("DELETE_COMPLETE"))
+					.noneMatch((summary) -> summary.stackName().startsWith(APPLICATION)), "Nothing created");
+		}
+	}
+
+	@UsesAwsEmulatorTest
+	public void poorAnswerChangesNothing(@TempDir Path directory) throws Exception {
+		Deployer.Configuration configuration = configuration(directory, new ArrayList<>())
+				.answers((ask) -> Optional.of("too-short"));
+		IllegalArgumentException failure = assertThrows(IllegalArgumentException.class,
+				() -> new Deployer(configuration).deploy());
+		assertEquals("Test password: Use at least 12 characters", failure.getMessage());
+		try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
+			assertTrue(cloudFormation.listStacks().stackSummaries().stream()
+					.filter((summary) -> !summary.stackStatusAsString().equals("DELETE_COMPLETE"))
+					.noneMatch((summary) -> summary.stackName().startsWith(APPLICATION)), "Nothing created");
+		}
+
+		// Nor can work run again on what is not deployed
+		IllegalStateException notDeployed = assertThrows(IllegalStateException.class,
+				() -> new Deployer(configuration).run("deployer-test", Map.of("Mode", "again")));
+		assertTrue(notDeployed.getMessage().contains("not deployed"), notDeployed.getMessage());
+	}
+
+	@Test
+	public void filesTyped() {
+		assertEquals("text/javascript; charset=utf-8", Deployer.contentType("assets/index-a1.js"));
+		assertEquals("image/webp", Deployer.contentType("logo.WEBP"));
+		assertEquals("application/octet-stream", Deployer.contentType("README"));
+		assertEquals("no-cache", Deployer.cacheControl("index.html"));
+	}
+
+	@Test
+	public void applicationNamed() {
+		assertThrows(IllegalArgumentException.class,
+				() -> new Deployer.Configuration(Path.of("."), "Has Spaces", Region.US_EAST_1, null));
+		assertEquals("check-edgefirst", Deployer.stackName("check", "EdgeFirst"));
+		assertEquals("check", Deployer.stackName("check", "Main"));
+	}
+
+}

@@ -1,0 +1,11 @@
+**/.idea/
+**/*.iml
+
+**/.project
+**/.classpath
+**/.settings
+
+**/target/
+**/.flattened-pom.xml
+
+/.claude/

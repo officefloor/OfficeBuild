@@ -1,0 +1,100 @@
+package net.officefloor.build.mcp;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.io.PipedInputStream;
+import java.io.PipedOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import io.modelcontextprotocol.server.McpSyncServer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+/**
+ * Tests the {@link OfficeBuildMcp} server over MCP, as an agent talks to it.
+ *
+ * @author Daniel Sagenschneider
+ */
+public class OfficeBuildMcpTest {
+
+	private static final ObjectMapper mapper = new ObjectMapper();
+
+	@Test
+	public void agentListsAndCallsTools(@TempDir Path folder) throws Exception {
+		ProjectTest.backAndFront(folder);
+		PipedOutputStream toServer = new PipedOutputStream();
+		PipedInputStream serverInput = new PipedInputStream(toServer, 1 << 16);
+		PipedInputStream fromServer = new PipedInputStream(1 << 16);
+		PipedOutputStream serverOutput = new PipedOutputStream(fromServer);
+		List<List<String>> runs = new ArrayList<>();
+		try (PasswordPage passwords = new PasswordPage()) {
+			McpSyncServer server = OfficeBuildMcp.start(new OfficeBuildTools(folder, (directory, arguments, environment,
+					output) -> {
+				runs.add(arguments);
+				output.accept("[INFO] BUILD SUCCESS");
+				return 0;
+			}, passwords), List.of(), serverInput, serverOutput);
+			try {
+				BufferedReader answers = new BufferedReader(new InputStreamReader(fromServer, StandardCharsets.UTF_8));
+
+				// Agent starts the session
+				send(toServer, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\","
+						+ "\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}}");
+				JsonNode initialised = read(answers, 1);
+				assertEquals("officebuild", initialised.path("result").path("serverInfo").path("name").asString());
+				assertTrue(initialised.path("result").path("instructions").asString().contains("Never ask the person"));
+				send(toServer, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+
+				// The tools
+				send(toServer, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
+				List<String> names = new ArrayList<>();
+				read(answers, 2).path("result").path("tools").forEach((tool) -> names.add(tool.path("name").asString()));
+				assertEquals(List.of("build", "deploy", "destroy", "add_user", "check"), names);
+
+				// Calls one
+				send(toServer, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"build\","
+						+ "\"arguments\":{\"tests\":false}}}");
+				JsonNode built = read(answers, 3).path("result");
+				assertEquals("Built shop", built.path("content").get(0).path("text").asString());
+				assertEquals(false, built.path("isError").asBoolean());
+				assertEquals(List.of("-B", "install", "-DskipTests"), runs.get(0));
+
+				// Waiting for the person to type a password is not an error
+				send(toServer, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"add_user\","
+						+ "\"arguments\":{\"username\":\"tester\"}}}");
+				JsonNode waiting = read(answers, 4).path("result");
+				assertEquals(false, waiting.path("isError").asBoolean());
+				assertTrue(waiting.path("structuredContent").path("passwordPage").asString().startsWith("http://127.0.0.1:"));
+				assertEquals(1, runs.size(), "Nothing run until the password is typed");
+			} finally {
+				server.closeGracefully();
+			}
+		}
+	}
+
+	private static void send(OutputStream output, String message) throws Exception {
+		output.write((message + "\n").getBytes(StandardCharsets.UTF_8));
+		output.flush();
+	}
+
+	private static JsonNode read(BufferedReader answers, int id) throws Exception {
+		for (String line = answers.readLine(); line != null; line = answers.readLine()) {
+			JsonNode message = mapper.readTree(line);
+			if (message.path("id").asInt(-1) == id) {
+				return message;
+			}
+		}
+		throw new IllegalStateException("No answer to " + id);
+	}
+
+}

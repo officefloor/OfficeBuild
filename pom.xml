@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<modelVersion>4.0.0</modelVersion>
+
+	<name>OfficeBuild</name>
+	<description>Tools to build, try locally and deploy OfficeFloor applications made from OfficeCloud and other components: the Maven goals, the deployer and the MCP servers.</description>
+
+	<parent>
+		<groupId>net.officefloor.build</groupId>
+		<artifactId>bom</artifactId>
+		<version>${revision}</version>
+		<relativePath>bom</relativePath>
+	</parent>
+	<artifactId>officebuild</artifactId>
+	<packaging>pom</packaging>
+	<inceptionYear>2026</inceptionYear>
+	<organization>
+		<name>OfficeFloor</name>
+		<url>https://officefloor.net</url>
+	</organization>
+	<modules>
+		<module>officebuild_deployer</module>
+		<module>officebuild_maven_plugin</module>
+		<module>officebuild_mcp</module>
+	</modules>
+	<properties>
+		<java-lowest-version>17</java-lowest-version>
+		<maven.compiler.release>${java-lowest-version}</maven.compiler.release>
+		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+		<compiler-version>3.16.0</compiler-version>
+		<surefire-version>3.6.1</surefire-version>
+		<flatten-maven-version>1.10.0</flatten-maven-version>
+	</properties>
+	<build>
+		<pluginManagement>
+			<plugins>
+				<plugin>
+					<groupId>org.apache.maven.plugins</groupId>
+					<artifactId>maven-compiler-plugin</artifactId>
+					<version>${compiler-version}</version>
+				</plugin>
+				<plugin>
+					<groupId>org.apache.maven.plugins</groupId>
+					<artifactId>maven-surefire-plugin</artifactId>
+					<version>${surefire-version}</version>
+				</plugin>
+			</plugins>
+		</pluginManagement>
+		<plugins>
+			<!-- Resolve ${revision} in installed and deployed poms -->
+			<plugin>
+				<groupId>org.codehaus.mojo</groupId>
+				<artifactId>flatten-maven-plugin</artifactId>
+				<version>${flatten-maven-version}</version>
+				<configuration>
+					<updatePomFile>true</updatePomFile>
+					<flattenMode>resolveCiFriendliesOnly</flattenMode>
+				</configuration>
+				<executions>
+					<execution>
+						<id>flatten</id>
+						<phase>process-resources</phase>
+						<goals>
+							<goal>flatten</goal>
+						</goals>
+					</execution>
+					<execution>
+						<id>flatten.clean</id>
+						<phase>clean</phase>
+						<goals>
+							<goal>clean</goal>
+						</goals>
+					</execution>
+				</executions>
+			</plugin>
+		</plugins>
+	</build>
+</project>

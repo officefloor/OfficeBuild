@@ -1,0 +1,62 @@
+# OfficeBuild
+
+Tools to build, try locally and deploy OfficeFloor applications made from OfficeCloud and the other Office components: the Maven goals that assemble, deploy, remove and add users, the deployer, and the MCP servers.
+
+Public repository: https://github.com/officefloor/OfficeBuild. Licence: Apache 2.0.
+
+## Read first
+
+The decisions and design are still in OfficeCloud, locally `~/OfficeCloud`:
+
+* `docs/decisions.md`: the Decided row "The ecosystem", and open questions 44 on the key command, 45 on setting up AWS accounts, 47 on AI assisted setup, and 48 on the MCP server.
+* `docs/design.md`: deployment with CloudFormation, and the module layout, which still describes these modules.
+* `CLAUDE.md`: the rules, which apply here too.
+
+## Where this fits
+
+| Layer | Repository | Holds |
+| --- | --- | --- |
+| Framework | `~/OfficeFloor` | Builds any application on its own |
+| Components | `~/OfficeCloud`, `~/OfficePayment`, later others such as OfficeBooking | Capabilities applications are made from. OfficeCloud also holds the CloudFormation model, `officecloud:describe`, and AWS Emulator's set up for tests |
+| Tools | `~/OfficeBuild`, this repository | Assembling, deploying, the MCP servers, running applications locally on AWS Emulator, and setting up AWS accounts |
+| Assistant | `~/OfficeAssistant` | The assistant image people use. Contains these tools in its container and provides the web interface. Has no MCP server of its own |
+| AI | `~/OfficeAI_Claude`, `~/OfficeAI_Antigravity`, `~/OfficeAI_Copilot` | One image for each AI provider. OfficeAssistant drives the chosen one through its agent interface |
+| Bootstrap | `~/OfficeBootstrap` | Installs Docker and xpra, starts the OfficeAssistant and AI containers, and shows the browser |
+
+* OfficeBuild provides the MCP server, `officebuild_mcp`, and the command line tools. OfficeAssistant contains them in its image and provides the web interface that drives them. OfficeAssistant has no MCP server of its own.
+* OfficeBuild depends on OfficeCloud. OfficeCloud never depends on OfficeBuild, and its tests never need it.
+* OfficeBuild must stay general purpose. Any OfficeFloor developer can use it without OfficeAssistant. It never depends on OfficeAssistant.
+* The contract with the components is the definition each writes into `.officecloud/component.json` while building, in the format of OfficeCloud's `officecloud_cloudformation`. Read it, never change it here.
+
+## Names kept from OfficeCloud
+
+Moved from OfficeCloud on 1 December 2026, from commit `63cdcd3`. Packages, artifacts, classes, the goal prefix and the `-D` properties became `officebuild`. These stay `officecloud`, as they are contracts with the components or with what is already deployed:
+
+* The `.officecloud` definitions, and the `officecloud.json` settings file naming each component's MCP server.
+* The component MCP tools `officecloud_build` and `officecloud_test`, and the `officecloud-vite-mcp` server.
+* The environment variables `OFFICECLOUD_SECRET_*`, `OFFICECLOUD_ADMINISTRATOR_*` and `OFFICECLOUD_USER_*`.
+* The `officecloud-` names given to resources in AWS.
+
+## Rules
+
+The rules of OfficeCloud apply here too: see `~/OfficeCloud/CLAUDE.md`. In particular:
+
+* **No SAM, CDK or AWS command line** at deployment. Plain CloudFormation, deployed from Java through change sets.
+* **Secrets never appear** in logs, error messages, `toString` output, code, templates or repositories.
+* **Passwords never pass through the AI model.** The person types them on a page of the MCP server's own.
+* **Nothing costs money** without the person approving it first.
+* **All dependencies must be Apache 2.0 compatible.** No telemetry.
+* Java 17, with tabs. Match the surrounding style.
+* The same writing style for documents and replies: short sentences, no dashes in prose, plain words.
+
+## Building
+
+* Install OfficeCloud first: `mvn -f ~/OfficeCloud/bom/pom.xml install`. Then `mvn -f bom/pom.xml install` here.
+* Tests of the deployer and the plugin run against AWS Emulator in Docker, started through OfficeCloud's `officecloud_awsemulator`.
+* `~/OfficeCloudCheck` is the end to end check. Run its `mvn verify` after changes here.
+
+## Status
+
+`officebuild_deployer`, `officebuild_maven_plugin` with `assemble`, `deploy`, `destroy` and `user`, and `officebuild_mcp`, moved from OfficeCloud with their tests. OfficeAssistant contains `officebuild_mcp` and the command line tools in its image. Next: exposing `officebuild_mcp` to the AI container and OfficeAssistant's web interface, running an application locally on AWS Emulator, and its own design document, moving the parts of OfficeCloud's design that describe these modules.
+
+Commit directly to `main`, only when asked.
