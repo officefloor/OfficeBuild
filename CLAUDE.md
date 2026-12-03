@@ -6,7 +6,9 @@ Public repository: https://github.com/officefloor/OfficeBuild. Licence: Apache 2
 
 ## Read first
 
-The decisions and design are still in OfficeCloud, locally `~/OfficeCloud`:
+* [docs/design.md](docs/design.md): this repository's design, starting with the component catalogue the MCP server gives the AI.
+
+The other decisions and design are still in OfficeCloud, locally `~/OfficeCloud`:
 
 * `docs/decisions.md`: the Decided row "The ecosystem", and open questions 44 on the key command, 45 on setting up AWS accounts, 47 on AI assisted setup, and 48 on the MCP server.
 * `docs/design.md`: deployment with CloudFormation, and the module layout, which still describes these modules.

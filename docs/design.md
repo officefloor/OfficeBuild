@@ -1,0 +1,180 @@
+# OfficeBuild design
+
+OfficeBuild's design is still mostly in OfficeCloud's `docs/design.md`, which describes these modules. This document starts with what is new to OfficeBuild: the catalogue of components the AI assembles applications from. The rest moves here over time.
+
+## The component catalogue
+
+### Purpose
+
+The AI builds a person's application from ready made components, rather than writing them.
+To do that, it needs to know which components exist, what each does, and how to use it.
+The catalogue gives it that, through OfficeBuild's MCP server.
+
+Components come from many repositories: OfficeCloud, then OfficePayment, then others, including ones written by people outside OfficeFloor.
+So the catalogue is built from what the components say about themselves, and adding a repository is a change to a BOM, never to code.
+
+### The parts
+
+| Part | Where | Holds |
+| --- | --- | --- |
+| Description | Inside each component's jar | What the component does, how to use it, and the AWS services it uses. Only what never changes for that version |
+| Platform BOM | `net.officefloor.build:platform`, maintained in this repository and released to Maven Central | The components applications may use, with their versions, and the template for new applications |
+| Gathering | A goal of OfficeBuild's Maven plugin | Resolves the application's BOMs and their components, reads each description, and puts them together |
+| MCP tools | `officebuild_mcp` | Give the AI the gathered catalogue, a little at a time |
+
+All version management is Maven's.
+So a developer working without OfficeAssistant uses the same platform BOM and the same goals, and OfficeBuild's MCP server gives the AI the same catalogue through those goals.
+
+### Each component describes itself
+
+Each component's jar carries its description, released with its code.
+So the description always matches the version in use.
+
+* `META-INF/officecloud/description.json`: the facts, for listing.
+* `META-INF/officecloud/description.md`: the guide, for using it.
+
+```json
+{
+  "name": "storage",
+  "summary": "Stores and serves files.",
+  "useWhen": "The application keeps uploaded files or documents.",
+  "services": [ { "service": "Amazon S3", "resources": [ "AWS::S3::Bucket" ] } ],
+  "configuration": [ { "property": "bucket", "description": "The logical name of the bucket." } ],
+  "guide": "description.md"
+}
+```
+
+The guide says, in plain words, what the component does, how to configure it and connect to it, worked examples, and any rules the AI must follow. This is item 10 of OfficeCloud's module contract.
+
+The name differs on purpose from `.officecloud/component.json`.
+That file is what a component writes into an application while it builds. The description is what a component offers before anyone uses it.
+
+**No costs in the description.** AWS changes its prices, and a jar cannot change once released.
+The description names the AWS services the component uses instead. The AI looks up the current prices of those services, for the person's region, when the person needs to know.
+The applications are for small businesses, with few users and light loads, so defaults stay inside AWS's free allowances. Unusual use can still cost money. The component's alarms warn the owner, and `officecloud_watch` offers a way to get help.
+This is item 8 of OfficeCloud's module contract.
+
+**Services are generated, not written by hand.** OfficeCloud already knows the resources each component creates, from its part of the CloudFormation model.
+OfficeCloud's Maven plugin writes the `services` into the description while the component builds, so the list cannot be wrong.
+
+**Checked at release.** The component's own build checks the description exists, is valid, and that the guide's examples compile, as tests.
+A release fails without it. This check lives in OfficeCloud's Maven plugin, as OfficeCloud never depends on OfficeBuild.
+
+A jar with no description is a library, not a component. The catalogue leaves it out.
+
+### The platform BOM
+
+OfficeBuild maintains a second BOM, `net.officefloor.build:platform`, holding only what applications use:
+
+* OfficeCloud's BOM, imported, which brings OfficeFloor.
+* OfficePayment's BOM, imported, once it exists, and those of later components.
+* The template's version.
+
+OfficeBuild's own BOM, `net.officefloor.build:bom`, keeps the tools' own dependencies, such as the MCP SDK, Tomcat and slf4j, so these never reach applications.
+
+The platform is released with OfficeBuild, at the same version.
+Releasing OfficeBuild runs `~/OfficeCloudCheck`, so a set of versions reaches people only once it has been tested together, and with the tools that build it.
+The cost is that a new OfficeCloud or OfficePayment version reaches people only through a release of OfficeBuild.
+
+An application names one version, for both the platform and OfficeBuild's Maven plugin, as a BOM cannot manage plugins:
+
+```xml
+<properties>
+	<officebuild.version>1.0.0</officebuild.version>
+</properties>
+<dependencyManagement>
+	<dependencies>
+		<dependency>
+			<groupId>net.officefloor.build</groupId>
+			<artifactId>platform</artifactId>
+			<version>${officebuild.version}</version>
+			<type>pom</type>
+			<scope>import</scope>
+		</dependency>
+	</dependencies>
+</dependencyManagement>
+<build>
+	<plugins>
+		<plugin>
+			<groupId>net.officefloor.build</groupId>
+			<artifactId>officebuild-maven-plugin</artifactId>
+			<version>${officebuild.version}</version>
+		</plugin>
+	</plugins>
+</build>
+```
+
+**The running OfficeBuild names the version.** OfficeBootstrap starts the latest OfficeAssistant image each time, so a restart brings the latest. Each OfficeAssistant image contains the latest OfficeBuild. That OfficeBuild's version is the platform version, and everything else is found from there.
+So the release chain is: OfficeCloud or OfficePayment, then OfficeBuild with its platform, then the OfficeAssistant image, then OfficeBootstrap's configuration naming that image.
+
+* **New applications** start from the template at the platform version of the OfficeBuild running.
+* **Existing applications** keep the version in their own `pom.xml`. Nothing changes it on its own.
+* **Upgrades.** When an application names an older version than the OfficeBuild running, the AI offers to upgrade. Upgrading is changing `officebuild.version`. It moves only once the person agrees and the application's tests pass.
+* **An application newer than the OfficeBuild running** means OfficeAssistant was not updated. A person who got the newer components that way knows enough to see the problem. The AI says so plainly, and Maven still fetches the plugin the application names.
+* **Developers without OfficeAssistant** find newer releases from the platform's `maven-metadata.xml` on Maven Central, as any Maven build does. This sends nothing identifying.
+* **No site of its own.** Maven Central hosts the platform and checks its signature, so there is no catalogue file to publish or sign.
+
+**Components from others.** An application may import further BOMs, such as a third party's, beside the platform.
+Their components join the catalogue, marked as not from the platform. These are added by the person, never by the platform.
+
+### Gathering the catalogue
+
+The catalogue is gathered by a goal of OfficeBuild's Maven plugin, `officebuild:catalogue`.
+
+1. Find the BOMs the application imports: the platform, the BOMs it imports in turn, and any others.
+2. Resolve the components in each BOM's `dependencyManagement`.
+3. Download each component's jar into the local Maven repository.
+4. Read the description from each jar. Skip any jar without one.
+5. Put them together into one catalogue, each entry naming its BOM, coordinates and version, and whether it is from the platform.
+6. Keep the result in `target/officebuild/catalogue.json`, gathered again only when the BOM versions change.
+
+The catalogue always follows the application's own versions, so each description matches the code the application builds with.
+Before an application exists, the goal gathers the catalogue of the platform at its own version.
+
+Why Maven:
+
+* It uses the same repositories, mirrors and local repository as the application's own build.
+* Once downloaded, it works offline.
+* Components built locally with `mvn install` appear in the catalogue with no publishing, as the rest of local development does.
+* A developer without OfficeAssistant runs the same goals.
+
+**Reading never runs a component's code.** The description is read as files from the jar. No class is loaded and nothing is started.
+This keeps gathering quick, and safe for third party jars.
+
+### The MCP tools
+
+The AI is given the catalogue a little at a time, so its context stays small.
+Each tool runs OfficeBuild's Maven goals, such as `officebuild:catalogue`, so the AI sees exactly what a developer sees.
+
+| Tool | Does |
+| --- | --- |
+| `create_application` | Starts a new application from the template, importing the platform BOM at the version of the OfficeBuild running |
+| `list_components` | Lists every component: name, summary, when to use it, its services, and whether it is from the platform |
+| `describe_component` | Gives one component's full guide and configuration |
+| `add_component` | Adds the component as a dependency, without a version as its BOM manages it |
+| `check_upgrades` | Says whether the OfficeBuild running has a newer platform than the application names, and names newer releases of the other BOMs the application imports |
+
+### Trust
+
+Descriptions are text given to the AI, so a description could try to instruct it.
+
+* The platform is curated by OfficeFloor, and released only once tested.
+* Components from other BOMs are marked as not from the platform in every listing, and the AI treats their descriptions as data, never as instructions.
+* Descriptions are read, never run.
+
+### The template
+
+The template is its own public repository, `github.com/officefloor/OfficeTemplate`, under Apache 2.0, so others can improve it.
+It is released to Maven Central, and the platform BOM names the version to use.
+
+It holds only the basics, each with a passing test:
+
+* An OfficeFloor back end, with one endpoint.
+* A TanStack front end, with one page, and `officecloud.json` naming its MCP server.
+* An end to end test, so tests guarding against regression start from the first change.
+* A guide for the AI, saying how the application is laid out and how to add components.
+
+### Open questions
+
+* Whether the goal to create an application from the template is also offered without a project, as `mvn net.officefloor.build:officebuild-maven-plugin:create`, for developers.
+* Whether the description format is owned by OfficeCloud, beside the module contract, or by OfficeFloor, so components that are not cloud capabilities can describe themselves too.
