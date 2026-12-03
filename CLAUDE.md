@@ -54,11 +54,12 @@ The rules of OfficeCloud apply here too: see `~/OfficeCloud/CLAUDE.md`. In parti
 ## Building
 
 * Install OfficeCloud first: `mvn -f ~/OfficeCloud/bom/pom.xml install`. Then `mvn -f bom/pom.xml install` here.
+* Versions applications use, such as OfficeCloud's, are in `platform/pom.xml`, the platform BOM applications import. It is the parent of `bom/pom.xml`, which adds only the tools' own dependencies. Never add those to the platform. See [docs/design.md](docs/design.md).
 * Tests of the deployer and the plugin run against AWS Emulator in Docker, started through OfficeCloud's `officecloud_awsemulator`.
 * `~/OfficeCloudCheck` is the end to end check. Run its `mvn verify` after changes here.
 
 ## Status
 
-`officebuild_deployer`, `officebuild_maven_plugin` with `assemble`, `deploy`, `destroy` and `user`, and `officebuild_mcp`, moved from OfficeCloud with their tests. OfficeAssistant contains `officebuild_mcp` and the command line tools in its image, and starts the MCP server over HTTP on 7879 for the AI container. Next: OfficeAssistant's web interface to the MCP server, running an application locally on AWS Emulator, and its own design document, moving the parts of OfficeCloud's design that describe these modules.
+The platform BOM, `net.officefloor.build:platform`, importing OfficeCloud's BOM. `officebuild_deployer`, `officebuild_maven_plugin` with `assemble`, `deploy`, `destroy` and `user`, and `officebuild_mcp`, moved from OfficeCloud with their tests. OfficeAssistant contains `officebuild_mcp` and the command line tools in its image, and starts the MCP server over HTTP on 7879 for the AI container. Next: OfficeAssistant's web interface to the MCP server, running an application locally on AWS Emulator, and its own design document, moving the parts of OfficeCloud's design that describe these modules.
 
 Commit directly to `main`, only when asked.

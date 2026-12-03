@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<modelVersion>4.0.0</modelVersion>
+
+	<name>OfficeBuild Platform</name>
+	<description>The components OfficeFloor applications are made from, at versions tested together. Applications import this one BOM.</description>
+
+	<groupId>net.officefloor.build</groupId>
+	<artifactId>platform</artifactId>
+	<version>${revision}</version>
+	<packaging>pom</packaging>
+	<url>https://github.com/officefloor/OfficeBuild</url>
+	<licenses>
+		<license>
+			<name>Apache License, Version 2.0</name>
+			<url>https://www.apache.org/licenses/LICENSE-2.0</url>
+			<distribution>repo</distribution>
+		</license>
+	</licenses>
+	<scm>
+		<connection>scm:git:https://github.com/officefloor/OfficeBuild.git</connection>
+		<developerConnection>scm:git:git@github.com:officefloor/OfficeBuild.git</developerConnection>
+		<url>https://github.com/officefloor/OfficeBuild</url>
+	</scm>
+	<issueManagement>
+		<system>GitHub</system>
+		<url>https://github.com/officefloor/OfficeBuild/issues</url>
+	</issueManagement>
+	<developers>
+		<developer>
+			<id>sagenschneider</id>
+			<name>Daniel Sagenschneider</name>
+			<email>daniel@officefloor.net</email>
+			<roles>
+				<role>Founder</role>
+				<role>Administrator</role>
+				<role>Developer</role>
+			</roles>
+		</developer>
+	</developers>
+	<properties>
+		<revision>1.0.0-SNAPSHOT</revision>
+		<officecloud-version>1.0.0-SNAPSHOT</officecloud-version>
+		<flatten-maven-version>1.10.0</flatten-maven-version>
+	</properties>
+	<!--
+		Only what applications use. OfficeBuild's own BOM inherits this,
+		so the tools are built against these versions, and keeps the tools'
+		own dependencies, which never reach applications.
+	-->
+	<dependencyManagement>
+		<dependencies>
+			<!-- ================================================ -->
+			<!-- OfficeCloud, which also brings OfficeFloor, JUnit and the AWS SDK -->
+			<!-- ================================================ -->
+			<dependency>
+				<groupId>net.officefloor.cloud</groupId>
+				<artifactId>bom</artifactId>
+				<version>${officecloud-version}</version>
+				<type>pom</type>
+				<scope>import</scope>
+			</dependency>
+		</dependencies>
+	</dependencyManagement>
+	<build>
+		<plugins>
+			<!-- Resolve ${revision} in installed and deployed poms -->
+			<plugin>
+				<groupId>org.codehaus.mojo</groupId>
+				<artifactId>flatten-maven-plugin</artifactId>
+				<version>${flatten-maven-version}</version>
+				<configuration>
+					<updatePomFile>true</updatePomFile>
+					<flattenMode>resolveCiFriendliesOnly</flattenMode>
+				</configuration>
+				<executions>
+					<execution>
+						<id>flatten</id>
+						<phase>process-resources</phase>
+						<goals>
+							<goal>flatten</goal>
+						</goals>
+					</execution>
+					<execution>
+						<id>flatten.clean</id>
+						<phase>clean</phase>
+						<goals>
+							<goal>clean</goal>
+						</goals>
+					</execution>
+				</executions>
+			</plugin>
+		</plugins>
+	</build>
+</project>

@@ -7,7 +7,13 @@
 	<name>OfficeBuild BOM</name>
 	<description>OfficeBuild Bill of Materials (BOM)</description>
 
-	<groupId>net.officefloor.build</groupId>
+	<!-- The platform holds the versions applications use, so the tools are built against them -->
+	<parent>
+		<groupId>net.officefloor.build</groupId>
+		<artifactId>platform</artifactId>
+		<version>${revision}</version>
+		<relativePath>../platform</relativePath>
+	</parent>
 	<artifactId>bom</artifactId>
 	<version>${revision}</version>
 	<packaging>pom</packaging>
@@ -41,11 +47,10 @@
 		</developer>
 	</developers>
 	<modules>
+		<module>../platform</module>
 		<module>../</module>
 	</modules>
 	<properties>
-		<revision>1.0.0-SNAPSHOT</revision>
-		<officecloud-version>1.0.0-SNAPSHOT</officecloud-version>
 		<mcp-sdk-version>2.2.0</mcp-sdk-version>
 		<tomcat-version>11.0.29</tomcat-version>
 		<slf4j-version>2.0.20</slf4j-version>
@@ -95,16 +100,6 @@
 				<groupId>org.slf4j</groupId>
 				<artifactId>slf4j-simple</artifactId>
 				<version>${slf4j-version}</version>
-			</dependency>
-			<!-- ================================================ -->
-			<!-- OfficeCloud, which also brings OfficeFloor, JUnit and the AWS SDK -->
-			<!-- ================================================ -->
-			<dependency>
-				<groupId>net.officefloor.cloud</groupId>
-				<artifactId>bom</artifactId>
-				<version>${officecloud-version}</version>
-				<type>pom</type>
-				<scope>import</scope>
 			</dependency>
 		</dependencies>
 	</dependencyManagement>

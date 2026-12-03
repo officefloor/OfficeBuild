@@ -70,7 +70,8 @@ OfficeBuild maintains a second BOM, `net.officefloor.build:platform`, holding on
 * OfficePayment's BOM, imported, once it exists, and those of later components.
 * The template's version.
 
-OfficeBuild's own BOM, `net.officefloor.build:bom`, keeps the tools' own dependencies, such as the MCP SDK, Tomcat and slf4j, so these never reach applications.
+It is in `platform/pom.xml`, and is the parent of OfficeBuild's own BOM, `net.officefloor.build:bom`. So the tools are built against exactly the versions applications use, and each version is held in one place.
+OfficeBuild's own BOM adds the tools' own dependencies, such as the MCP SDK, Tomcat and slf4j. The platform never inherits these, so they never reach applications.
 
 The platform is released with OfficeBuild, at the same version.
 Releasing OfficeBuild runs `~/OfficeCloudCheck`, so a set of versions reaches people only once it has been tested together, and with the tools that build it.
