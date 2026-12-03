@@ -47,6 +47,8 @@
 		<revision>1.0.0-SNAPSHOT</revision>
 		<officecloud-version>1.0.0-SNAPSHOT</officecloud-version>
 		<mcp-sdk-version>2.2.0</mcp-sdk-version>
+		<tomcat-version>11.0.29</tomcat-version>
+		<slf4j-version>2.0.20</slf4j-version>
 	</properties>
 	<dependencyManagement>
 		<dependencies>
@@ -80,6 +82,19 @@
 				<groupId>io.modelcontextprotocol.sdk</groupId>
 				<artifactId>mcp-json-jackson3</artifactId>
 				<version>${mcp-sdk-version}</version>
+			</dependency>
+			<!-- ================================================ -->
+			<!-- Embedded HTTP server and logging for the MCP server, Apache 2.0 -->
+			<!-- ================================================ -->
+			<dependency>
+				<groupId>org.apache.tomcat.embed</groupId>
+				<artifactId>tomcat-embed-core</artifactId>
+				<version>${tomcat-version}</version>
+			</dependency>
+			<dependency>
+				<groupId>org.slf4j</groupId>
+				<artifactId>slf4j-simple</artifactId>
+				<version>${slf4j-version}</version>
 			</dependency>
 			<!-- ================================================ -->
 			<!-- OfficeCloud, which also brings OfficeFloor, JUnit and the AWS SDK -->

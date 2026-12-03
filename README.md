@@ -7,6 +7,8 @@ Any OfficeFloor developer can use it on its own. [OfficeAssistant](https://githu
 
 OfficeBuild provides the MCP server, `officebuild_mcp`, and the command line tools. OfficeAssistant contains them in its image and provides the web interface, typed and voice prompts, and the AI's feedback. OfficeAssistant has no MCP server of its own.
 
+OfficeAssistant starts `officebuild_mcp` over HTTP on port 7879, on the Docker network only, where its AI container reaches it. For development it also runs over standard input and output.
+
 ## Modules
 
 | Module | Holds |

@@ -1,14 +1,21 @@
 package net.officefloor.build.mcp;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.stream.Stream;
+
+import org.apache.catalina.Context;
+import org.apache.catalina.startup.Tomcat;
 
 import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.json.jackson3.JacksonMcpJsonMapper;
@@ -16,10 +23,12 @@ import io.modelcontextprotocol.server.McpServer;
 import io.modelcontextprotocol.server.McpServerFeatures.SyncToolSpecification;
 import io.modelcontextprotocol.server.McpSyncServer;
 import io.modelcontextprotocol.server.McpSyncServerExchange;
+import io.modelcontextprotocol.server.transport.HttpServletStreamableServerTransportProvider;
 import io.modelcontextprotocol.server.transport.StdioServerTransportProvider;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpSchema.CallToolRequest;
 import io.modelcontextprotocol.spec.McpSchema.CallToolResult;
+import io.modelcontextprotocol.spec.McpStreamableServerTransportProvider;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -28,7 +37,8 @@ import tools.jackson.databind.json.JsonMapper;
  * application, deploy it to AWS, remove it and add its users, in the project
  * it is started in.
  * <p>
- * Runs on the person's machine, over standard input and output. Passwords are
+ * Runs on the person's machine, over standard input and output for development,
+ * or over HTTP on the Docker network for OfficeAssistant's AI container. Passwords are
  * typed by the person on a page of this server's own, never through the AI
  * model.
  *
@@ -46,12 +56,37 @@ public class OfficeBuildMcp {
 
 	/**
 	 * Starts the server, in the folder given or the current one.
+	 * <p>
+	 * By default it talks over standard input and output. With
+	 * <code>--http PORT</code> it listens on that port instead, so the AI
+	 * container reaches it over the Docker network at
+	 * <code>http://officeassistant:PORT/mcp</code>.
 	 *
-	 * @param args Optional folder of the application's project.
+	 * @param args <code>--http PORT</code> to listen over HTTP, then the
+	 *             optional folder of the application's project.
 	 * @throws Exception If fails to start.
 	 */
 	public static void main(String... args) throws Exception {
-		Path folder = Path.of((args.length > 0) ? args[0] : "").toAbsolutePath();
+		Integer httpPort = null;
+		Path givenFolder = null;
+		for (int i = 0; i < args.length; i++) {
+			String argument = args[i];
+			if ("--http".equals(argument)) {
+				if ((i + 1) >= args.length) {
+					throw new IllegalArgumentException("--http needs the port to listen on");
+				}
+				httpPort = port(args[++i]);
+			} else if (argument.startsWith("--http=")) {
+				httpPort = port(argument.substring("--http=".length()));
+			} else if (argument.startsWith("-")) {
+				throw new IllegalArgumentException("Unknown option " + argument);
+			} else if (givenFolder != null) {
+				throw new IllegalArgumentException("Only one application folder can be given");
+			} else {
+				givenFolder = Path.of(argument);
+			}
+		}
+		Path folder = ((givenFolder != null) ? givenFolder : Path.of("")).toAbsolutePath();
 		PasswordPage passwords = new PasswordPage();
 
 		// The MCP servers of the application's components, coordinated
@@ -70,9 +105,29 @@ public class OfficeBuildMcp {
 		} catch (Exception ex) {
 			problems.add("Reading " + Components.SETTINGS_FILE + " failed: " + ex.getMessage());
 		}
-		Runtime.getRuntime().addShutdownHook(new Thread(() -> components.forEach(ComponentServer::close)));
-		start(new OfficeBuildTools(folder, Maven.installed(), passwords, components, problems), components, System.in,
-				System.out);
+		OfficeBuildTools tools = new OfficeBuildTools(folder, Maven.installed(), passwords, components, problems);
+		if (httpPort != null) {
+			HttpMcpServer server = startHttp(tools, components, httpPort.intValue());
+			Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+				server.close();
+				components.forEach(ComponentServer::close);
+			}));
+			server.await();
+		} else {
+			Runtime.getRuntime().addShutdownHook(new Thread(() -> components.forEach(ComponentServer::close)));
+			start(tools, components, System.in, System.out);
+		}
+	}
+
+	/**
+	 * Reads a port to listen on.
+	 */
+	private static int port(String value) {
+		int port = Integer.parseInt(value);
+		if ((port < 1) || (port > 65535)) {
+			throw new IllegalArgumentException("Port must be between 1 and 65535: " + value);
+		}
+		return port;
 	}
 
 	/**
@@ -86,6 +141,37 @@ public class OfficeBuildMcp {
 	static McpSyncServer start(OfficeBuildTools tools, List<ComponentServer> components, InputStream input,
 			OutputStream output) {
 		McpJsonMapper json = jsonMapper();
+		return McpServer.sync(new StdioServerTransportProvider(json, input, output))
+				.serverInfo("officebuild", version()).instructions(INSTRUCTIONS)
+				.capabilities(McpSchema.ServerCapabilities.builder().tools(false).logging().build())
+				.tools(specifications(tools, components, json)).build();
+	}
+
+	/**
+	 * Starts the server for the HTTP transport.
+	 *
+	 * @param transport Transport listening on the Docker network.
+	 * @param tools     {@link OfficeBuildTools}.
+	 * @return {@link McpSyncServer}.
+	 */
+	static McpSyncServer start(McpStreamableServerTransportProvider transport, OfficeBuildTools tools,
+			List<ComponentServer> components) {
+		McpJsonMapper json = jsonMapper();
+		return McpServer.sync(transport).serverInfo("officebuild", version()).instructions(INSTRUCTIONS)
+				.capabilities(McpSchema.ServerCapabilities.builder().tools(false).logging().build())
+				.tools(specifications(tools, components, json)).build();
+	}
+
+	/**
+	 * Describes every tool of the server.
+	 *
+	 * @param tools      {@link OfficeBuildTools}.
+	 * @param components Component servers whose tools are passed through.
+	 * @param json       {@link McpJsonMapper}.
+	 * @return {@link SyncToolSpecification} instances.
+	 */
+	static List<SyncToolSpecification> specifications(OfficeBuildTools tools, List<ComponentServer> components,
+			McpJsonMapper json) {
 		List<SyncToolSpecification> specifications = new ArrayList<>(specifications(tools, json));
 		specifications.add(tool(json, "check", "Check the application",
 				"Builds every component and runs every test locally, against AWS Emulator, in a fixed order, stopping at"
@@ -97,10 +183,109 @@ public class OfficeBuildMcp {
 		for (ComponentServer component : components) {
 			specifications.addAll(passThrough(component));
 		}
-		return McpServer.sync(new StdioServerTransportProvider(json, input, output))
-				.serverInfo("officebuild", version()).instructions(INSTRUCTIONS)
-				.capabilities(McpSchema.ServerCapabilities.builder().tools(false).logging().build())
-				.tools(specifications).build();
+		return specifications;
+	}
+
+	/**
+	 * Starts the server over HTTP, listening on the port.
+	 *
+	 * @param tools      {@link OfficeBuildTools}.
+	 * @param components Component servers whose tools are passed through.
+	 * @param port       Port to listen on, or <code>0</code> for one chosen by
+	 *                   the operating system.
+	 * @return {@link HttpMcpServer} listening.
+	 * @throws Exception If fails to start.
+	 */
+	static HttpMcpServer startHttp(OfficeBuildTools tools, List<ComponentServer> components, int port)
+			throws Exception {
+		HttpServletStreamableServerTransportProvider transport = HttpServletStreamableServerTransportProvider.builder()
+				.jsonMapper(jsonMapper()).build();
+		McpSyncServer server = start(transport, tools, components);
+		return new HttpMcpServer(transport, server, port);
+	}
+
+	/**
+	 * The MCP server listening over HTTP, on the Docker network.
+	 */
+	static class HttpMcpServer implements AutoCloseable {
+
+		/**
+		 * The MCP server.
+		 */
+		private final McpSyncServer server;
+
+		/**
+		 * Embedded servlet container.
+		 */
+		private final Tomcat tomcat;
+
+		/**
+		 * Folder Tomcat keeps its work in.
+		 */
+		private final Path baseDir;
+
+		private HttpMcpServer(HttpServletStreamableServerTransportProvider transport, McpSyncServer server, int port)
+				throws Exception {
+			this.server = server;
+			this.baseDir = Files.createTempDirectory("officebuild-mcp-");
+			Path webRoot = this.baseDir.resolve("webapps/ROOT");
+			Files.createDirectories(webRoot);
+			this.tomcat = new Tomcat();
+			this.tomcat.setBaseDir(this.baseDir.toString());
+			this.tomcat.setSilent(true);
+			this.tomcat.setPort(port);
+			this.tomcat.getConnector();
+			Context context = this.tomcat.addContext("", webRoot.toString());
+			Tomcat.addServlet(context, "mcp", transport);
+			context.addServletMappingDecoded("/mcp", "mcp");
+			this.tomcat.start();
+		}
+
+		/**
+		 * Obtains the port listening.
+		 *
+		 * @return Port listening.
+		 */
+		int getPort() {
+			return this.tomcat.getConnector().getLocalPort();
+		}
+
+		/**
+		 * Waits until the server is stopped.
+		 */
+		void await() {
+			this.tomcat.getServer().await();
+		}
+
+		@Override
+		public void close() {
+			try {
+				this.tomcat.stop();
+			} catch (Exception ex) {
+				// Closing
+			}
+			try {
+				this.tomcat.destroy();
+			} catch (Exception ex) {
+				// Closing
+			}
+			try {
+				this.server.closeGracefully();
+			} catch (Exception ex) {
+				// Closing
+			}
+			try (Stream<Path> paths = Files.walk(this.baseDir)) {
+				paths.sorted(Comparator.reverseOrder()).forEach((path) -> {
+					try {
+						Files.delete(path);
+					} catch (IOException ex) {
+						// Closing
+					}
+				});
+			} catch (IOException ex) {
+				// Closing
+			}
+		}
 	}
 
 	/**
