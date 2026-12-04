@@ -23,9 +23,14 @@ import java.util.Properties;
  * @param version                 Version of the template.
  * @param dependencyPluginVersion Version of Maven's dependency plugin, which
  *                                unpacks it.
+ * @param vitePluginVersion       Version of the front end's Vite plugin,
+ *                                <code>@officefloor/officecloud-vite</code>,
+ *                                which seeding writes in, and OfficeAssistant's
+ *                                image installs.
  * @author Daniel Sagenschneider
  */
-public record Template(String groupId, String artifactId, String version, String dependencyPluginVersion) {
+public record Template(String groupId, String artifactId, String version, String dependencyPluginVersion,
+		String vitePluginVersion) {
 
 	/**
 	 * Obtains the template, as OfficeBuild was built with.
@@ -43,9 +48,10 @@ public record Template(String groupId, String artifactId, String version, String
 			throw new UncheckedIOException(ex);
 		}
 		Template template = new Template(properties.getProperty("groupId"), properties.getProperty("artifactId"),
-				properties.getProperty("version"), properties.getProperty("dependencyPluginVersion"));
+				properties.getProperty("version"), properties.getProperty("dependencyPluginVersion"),
+				properties.getProperty("vitePluginVersion"));
 		for (String value : List.of(template.groupId, template.artifactId, template.version,
-				template.dependencyPluginVersion)) {
+				template.dependencyPluginVersion, template.vitePluginVersion)) {
 			if ((value == null) || value.isBlank() || value.contains("${")) {
 				throw new IllegalStateException("OfficeBuild was built without the template's coordinates");
 			}

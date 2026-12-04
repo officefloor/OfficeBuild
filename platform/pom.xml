@@ -45,6 +45,8 @@
 		<officecloud-version>1.0.0-SNAPSHOT</officecloud-version>
 		<!-- The template new applications start from, released on its own -->
 		<template-version>1.0.0-SNAPSHOT</template-version>
+		<!-- The front end's Vite plugin, @officefloor/officecloud-vite, released with OfficeCloud -->
+		<officecloud-vite-version>${officecloud-version}</officecloud-vite-version>
 		<flatten-maven-version>1.10.0</flatten-maven-version>
 	</properties>
 	<!--

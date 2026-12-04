@@ -181,7 +181,7 @@ It is released to Maven Central, and the platform BOM names the version to use.
 OfficeAssistant seeds a new application from it as a fixed step, with no AI, once the person's requirements are gathered.
 The template's coordinates are fixed in OfficeBuild when it is built, from the platform BOM, so OfficeAssistant's image always seeds the template its OfficeBuild was released with.
 OfficeAssistant asks its OfficeBuild for them, and unpacks the template with one Maven command, needing no `pom.xml`.
-As built: the template is `net.officefloor.build:template:<version>:zip`, its version named by the platform's `template-version`. `Template` in `officebuild_mcp` holds the coordinates, written into it when OfficeBuild is built, and gives the command unpacking it into a folder: `mvn -B org.apache.maven.plugins:maven-dependency-plugin:3.8.1:unpack -Dartifact=net.officefloor.build:template:<version>:zip -DoutputDirectory=<folder>`.
+As built: the template is `net.officefloor.build:template:<version>:zip`, its version named by the platform's `template-version`. `Template` in `officebuild_mcp` holds the coordinates, and the Vite plugin's version, the platform's `officecloud-vite-version`, written into it when OfficeBuild is built, and gives the command unpacking it into a folder: `mvn -B org.apache.maven.plugins:maven-dependency-plugin:3.8.1:unpack -Dartifact=net.officefloor.build:template:<version>:zip -DoutputDirectory=<folder>`.
 Locally, `mvn -f release/pom.xml install` in OfficeTemplate puts the zip in `~/.m2`, which local development mounts.
 
 The template is released on its own, whenever it changes, as one zip on Maven Central holding the application without `target`, `node_modules` or `dist`.
