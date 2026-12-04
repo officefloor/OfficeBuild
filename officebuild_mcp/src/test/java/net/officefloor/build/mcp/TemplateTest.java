@@ -1,0 +1,35 @@
+package net.officefloor.build.mcp;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Path;
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+
+/**
+ * Tests {@link Template}.
+ *
+ * @author Daniel Sagenschneider
+ */
+public class TemplateTest {
+
+	@Test
+	public void fixedWhenBuilt() {
+		Template template = Template.of();
+		assertEquals("net.officefloor.build", template.groupId());
+		assertEquals("template", template.artifactId());
+		assertTrue(template.version().matches("[0-9]+\\.[0-9]+\\.[0-9]+(-SNAPSHOT)?"), "The platform's version: " + template.version());
+		assertEquals("net.officefloor.build:template:" + template.version() + ":zip", template.artifact());
+	}
+
+	@Test
+	public void unpackedWithOneCommand() {
+		Template template = new Template("net.officefloor.build", "template", "1.2.3", "3.8.1");
+		assertEquals(List.of("-B", "org.apache.maven.plugins:maven-dependency-plugin:3.8.1:unpack",
+				"-Dartifact=net.officefloor.build:template:1.2.3:zip", "-DoutputDirectory=/work/shop"),
+				template.unpackArguments(Path.of("/work/shop")));
+	}
+
+}

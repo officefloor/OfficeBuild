@@ -43,6 +43,8 @@
 	<properties>
 		<revision>1.0.0-SNAPSHOT</revision>
 		<officecloud-version>1.0.0-SNAPSHOT</officecloud-version>
+		<!-- The template new applications start from, released on its own -->
+		<template-version>1.0.0-SNAPSHOT</template-version>
 		<flatten-maven-version>1.10.0</flatten-maven-version>
 	</properties>
 	<!--
@@ -61,6 +63,15 @@
 				<version>${officecloud-version}</version>
 				<type>pom</type>
 				<scope>import</scope>
+			</dependency>
+			<!-- ================================================ -->
+			<!-- The template, a zip OfficeAssistant seeds new applications from -->
+			<!-- ================================================ -->
+			<dependency>
+				<groupId>net.officefloor.build</groupId>
+				<artifactId>template</artifactId>
+				<version>${template-version}</version>
+				<type>zip</type>
 			</dependency>
 		</dependencies>
 	</dependencyManagement>

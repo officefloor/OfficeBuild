@@ -181,9 +181,11 @@ It is released to Maven Central, and the platform BOM names the version to use.
 OfficeAssistant seeds a new application from it as a fixed step, with no AI, once the person's requirements are gathered.
 The template's coordinates are fixed in OfficeBuild when it is built, from the platform BOM, so OfficeAssistant's image always seeds the template its OfficeBuild was released with.
 OfficeAssistant asks its OfficeBuild for them, and unpacks the template with one Maven command, needing no `pom.xml`.
-Locally, `mvn install` of the template puts it in `~/.m2`, which local development mounts.
+As built: the template is `net.officefloor.build:template:<version>:zip`, its version named by the platform's `template-version`. `Template` in `officebuild_mcp` holds the coordinates, written into it when OfficeBuild is built, and gives the command unpacking it into a folder: `mvn -B org.apache.maven.plugins:maven-dependency-plugin:3.8.1:unpack -Dartifact=net.officefloor.build:template:<version>:zip -DoutputDirectory=<folder>`.
+Locally, `mvn -f release/pom.xml install` in OfficeTemplate puts the zip in `~/.m2`, which local development mounts.
 
 The template is released on its own, whenever it changes, as one zip on Maven Central holding the application without `target`, `node_modules` or `dist`.
+OfficeTemplate's `release/pom.xml` makes the zip, from every file Git tracks apart from `release/` and `.github/`, which are only for the template, so a seeded application never carries them. `release/check.sh` checks this. Its release job, `.github/workflows/release.yml`, run by hand, releases it as OfficeFloor's does. Like every release, it first runs once everything is proven locally: see Building it in OfficeAssistant's `docs/lifecycle.md`.
 Its CI tests it against the current platform, so it is always a working application.
 The platform BOM names its version, so the template never names the version of the OfficeBuild that seeds it. That breaks what would otherwise be a loop.
 Seeding sets what belongs to the person and to the image:

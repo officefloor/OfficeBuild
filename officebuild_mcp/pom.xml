@@ -41,7 +41,29 @@
 		</dependency>
 	</dependencies>
 
+	<properties>
+		<!-- Unpacks the template, with no project needed -->
+		<dependency-plugin-version>3.8.1</dependency-plugin-version>
+	</properties>
+
 	<build>
+		<!-- The template's coordinates, fixed when built, from the platform -->
+		<resources>
+			<resource>
+				<directory>src/main/resources</directory>
+				<filtering>false</filtering>
+				<excludes>
+					<exclude>net/officefloor/build/mcp/template.properties</exclude>
+				</excludes>
+			</resource>
+			<resource>
+				<directory>src/main/resources</directory>
+				<filtering>true</filtering>
+				<includes>
+					<include>net/officefloor/build/mcp/template.properties</include>
+				</includes>
+			</resource>
+		</resources>
 		<plugins>
 			<!-- One runnable jar, so an agent starts the server with one command -->
 			<plugin>
