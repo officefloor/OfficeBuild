@@ -60,6 +60,6 @@ The rules of OfficeCloud apply here too: see `~/OfficeCloud/CLAUDE.md`. In parti
 
 ## Status
 
-The platform BOM, `net.officefloor.build:platform`, importing OfficeCloud's BOM. `officebuild_deployer`, `officebuild_maven_plugin` with `assemble`, `deploy`, `destroy` and `user`, and `officebuild_mcp`, moved from OfficeCloud with their tests. OfficeAssistant contains `officebuild_mcp` and the command line tools in its image, and starts the MCP server over HTTP on 7879 for the AI container. Next: OfficeAssistant's web interface to the MCP server, running an application locally on AWS Emulator, and its own design document, moving the parts of OfficeCloud's design that describe these modules.
+The platform BOM, `net.officefloor.build:platform`, importing OfficeCloud's BOM. `officebuild_deployer`, `officebuild_maven_plugin` with `assemble`, `deploy`, `destroy` and `user`, and `officebuild_mcp`, moved from OfficeCloud with their tests. `officebuild:describe` runs OfficeCloud's `officecloud:describe` at the platform's version, so applications name only OfficeBuild's version. OfficeCloudCheck uses the platform and this one plugin. OfficeAssistant contains `officebuild_mcp` and the command line tools in its image, and starts the MCP server over HTTP on 7879 for the AI container. Next: OfficeAssistant's web interface to the MCP server, running an application locally on AWS Emulator, and its own design document, moving the parts of OfficeCloud's design that describe these modules.
 
 Commit directly to `main`, only when asked.

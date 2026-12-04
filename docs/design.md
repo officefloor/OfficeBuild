@@ -73,11 +73,14 @@ OfficeBuild maintains a second BOM, `net.officefloor.build:platform`, holding on
 It is in `platform/pom.xml`, and is the parent of OfficeBuild's own BOM, `net.officefloor.build:bom`. So the tools are built against exactly the versions applications use, and each version is held in one place.
 OfficeBuild's own BOM adds the tools' own dependencies, such as the MCP SDK, Tomcat and slf4j. The platform never inherits these, so they never reach applications.
 
-The platform is released with OfficeBuild, at the same version.
+The platform is released with OfficeBuild, at the same version, by a release job run by hand that releases the version in development, or a version given for a minor or major release, uploads it to Maven Central, tags the code, then moves development to the next patch. Merging only moves `main` forward.
+People get a new platform only when OfficeBootstrap's configuration pins an OfficeAssistant image containing it, a planned upgrade made monthly or quarterly. See Upgrading people in OfficeBootstrap's `docs/design.md`.
 Releasing OfficeBuild runs `~/OfficeCloudCheck`, so a set of versions reaches people only once it has been tested together, and with the tools that build it.
 The cost is that a new OfficeCloud or OfficePayment version reaches people only through a release of OfficeBuild.
 
-An application names one version, for both the platform and OfficeBuild's Maven plugin, as a BOM cannot manage plugins:
+An application names one version, for both the platform and OfficeBuild's Maven plugin, as a BOM cannot manage plugins.
+The application needs no other plugin: `officebuild:describe` runs OfficeCloud's describe at the platform's OfficeCloud version.
+
 
 ```xml
 <properties>
@@ -100,12 +103,19 @@ An application names one version, for both the platform and OfficeBuild's Maven 
 			<groupId>net.officefloor.build</groupId>
 			<artifactId>officebuild-maven-plugin</artifactId>
 			<version>${officebuild.version}</version>
+			<executions>
+				<execution>
+					<goals>
+						<goal>describe</goal>
+					</goals>
+				</execution>
+			</executions>
 		</plugin>
 	</plugins>
 </build>
 ```
 
-**The running OfficeBuild names the version.** OfficeBootstrap starts the latest OfficeAssistant image each time, so a restart brings the latest. Each OfficeAssistant image contains the latest OfficeBuild. That OfficeBuild's version is the platform version, and everything else is found from there.
+**The running OfficeBuild names the version.** OfficeBootstrap starts the OfficeAssistant image its configuration pins each time, so a restart after an upgrade brings it. Each OfficeAssistant release contains the latest OfficeBuild release. That OfficeBuild's version is the platform version, and everything else is found from there.
 So the release chain is: OfficeCloud or OfficePayment, then OfficeBuild with its platform, then the OfficeAssistant image, then OfficeBootstrap's configuration naming that image.
 
 * **New applications** start from the template at the platform version of the OfficeBuild running.

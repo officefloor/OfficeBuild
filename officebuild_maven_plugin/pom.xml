@@ -30,6 +30,11 @@
 			<groupId>net.officefloor.build</groupId>
 			<artifactId>officebuild_deployer</artifactId>
 		</dependency>
+		<!-- OfficeCloud's describe, run at the platform's OfficeCloud version -->
+		<dependency>
+			<groupId>net.officefloor.cloud</groupId>
+			<artifactId>officecloud-maven-plugin</artifactId>
+		</dependency>
 		<dependency>
 			<groupId>org.apache.maven</groupId>
 			<artifactId>maven-plugin-api</artifactId>
@@ -51,6 +56,12 @@
 		<dependency>
 			<groupId>net.officefloor.cloud</groupId>
 			<artifactId>officecloud_awsemulator</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<!-- An application's class path, for describing -->
+		<dependency>
+			<groupId>net.officefloor.server</groupId>
+			<artifactId>officeserver_default</artifactId>
 			<scope>test</scope>
 		</dependency>
 		<dependency>

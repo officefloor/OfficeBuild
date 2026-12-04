@@ -13,40 +13,55 @@ OfficeAssistant starts `officebuild_mcp` over HTTP on port 7879, on the Docker n
 
 | Module | Holds |
 | --- | --- |
-| `officebuild_maven_plugin` | Artifact `officebuild-maven-plugin`. Goals `officebuild:assemble`, the key command, which puts an application together from its components' definitions and writes the stacks to `target/officebuild/<environment>`; `officebuild:deploy`; `officebuild:destroy`; and `officebuild:user` |
+| `officebuild_maven_plugin` | Artifact `officebuild-maven-plugin`. Goals `officebuild:describe`, which writes a component's definition while it builds, running OfficeCloud's describe; `officebuild:assemble`, the key command, which puts an application together from its components' definitions and writes the stacks to `target/officebuild/<environment>`; `officebuild:deploy`; `officebuild:destroy`; and `officebuild:user` |
 | `officebuild_deployer` | Deploys what the key command wrote into an AWS account, through CloudFormation change sets, and removes it again. Java API `Deployer` |
 | `officebuild_mcp` | An MCP server any AI agent can use to build, deploy, remove and add users, with passwords typed by the person on a page of its own, never through the AI. It coordinates each component's own MCP server |
 
-Each component still writes its own definition while building, with OfficeCloud's `officecloud:describe`.
-So an application's `pom.xml` names both plugins:
+An application imports the platform BOM, which names the versions of the components it is made from, and uses this one plugin, at the same version:
 
 ```xml
-<!-- Describes this component's infrastructure while building -->
-<plugin>
-	<groupId>net.officefloor.cloud</groupId>
-	<artifactId>officecloud-maven-plugin</artifactId>
-	<executions>
-		<execution>
-			<goals>
-				<goal>describe</goal>
-			</goals>
-		</execution>
-	</executions>
-</plugin>
-<!-- Puts the application together, and deploys it -->
-<plugin>
-	<groupId>net.officefloor.build</groupId>
-	<artifactId>officebuild-maven-plugin</artifactId>
-	<configuration>
-		<components>
-			<component>.</component>
-			<component>../web</component>
-		</components>
-		<application>my-application</application>
-		<region>ap-southeast-2</region>
-	</configuration>
-</plugin>
+<properties>
+	<officebuild.version>1.0.0</officebuild.version>
+</properties>
+<dependencyManagement>
+	<dependencies>
+		<dependency>
+			<groupId>net.officefloor.build</groupId>
+			<artifactId>platform</artifactId>
+			<version>${officebuild.version}</version>
+			<type>pom</type>
+			<scope>import</scope>
+		</dependency>
+	</dependencies>
+</dependencyManagement>
+<build>
+	<plugins>
+		<!-- Describes this component's infrastructure while building, puts the application together, and deploys it -->
+		<plugin>
+			<groupId>net.officefloor.build</groupId>
+			<artifactId>officebuild-maven-plugin</artifactId>
+			<version>${officebuild.version}</version>
+			<executions>
+				<execution>
+					<goals>
+						<goal>describe</goal>
+					</goals>
+				</execution>
+			</executions>
+			<configuration>
+				<components>
+					<component>.</component>
+					<component>../web</component>
+				</components>
+				<application>my-application</application>
+				<region>ap-southeast-2</region>
+			</configuration>
+		</plugin>
+	</plugins>
+</build>
 ```
+
+`officebuild:describe` runs OfficeCloud's `officecloud:describe` at the platform's OfficeCloud version, so the application names no OfficeCloud version of its own.
 
 Then `mvn officebuild:deploy -Dofficebuild.profile=<your AWS profile>`.
 
