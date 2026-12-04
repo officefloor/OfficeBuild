@@ -178,12 +178,20 @@ Descriptions are text given to the AI, so a description could try to instruct it
 The template is its own public repository, `github.com/officefloor/OfficeTemplate`, under Apache 2.0, so others can improve it.
 It is released to Maven Central, and the platform BOM names the version to use.
 
-It holds only the basics, each with a passing test:
+OfficeAssistant seeds a new application from it as a fixed step, with no AI, once the person's requirements are gathered.
+The template's coordinates are fixed in OfficeBuild when it is built, from the platform BOM, so OfficeAssistant's image always seeds the template its OfficeBuild was released with.
+OfficeAssistant asks its OfficeBuild for them, and unpacks the template with one Maven command, needing no `pom.xml`.
+Locally, `mvn install` of the template puts it in `~/.m2`, which local development mounts.
+
+It holds only the bare basics. Every other component, such as sign in or a database, is added by the AI only when the application needs it, so its code and AWS costs stay as small as it is:
 
 * An OfficeFloor back end, with one endpoint.
-* A TanStack front end, with one page, and `officecloud.json` naming its MCP server.
-* An end to end test, so tests guarding against regression start from the first change.
-* A guide for the AI, saying how the application is laid out and how to add components.
+* A TanStack front end, with one page calling that endpoint, built by Vite with `officecloud-vite-plugin`, and `officecloud.json` naming its MCP server.
+* The folders the life of an application uses, ready: `seed` for the data it starts with, `changes` for each change's history, and the black box tests, with a Playwright test of the page and an API test of the endpoint, each with its own data.
+* `AGENTS.md`, the guide for the AI, saying how the application is laid out, how to add components, and the rules of each stage. The AI interface requires every AI to read it.
+
+Front end packages are installed and run with pnpm, never npm.
+See OfficeAssistant's [life of an application](https://github.com/officefloor/OfficeAssistant/blob/main/docs/lifecycle.md) for how it is used.
 
 ### Open questions
 
