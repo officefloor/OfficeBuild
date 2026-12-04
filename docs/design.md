@@ -183,10 +183,25 @@ The template's coordinates are fixed in OfficeBuild when it is built, from the p
 OfficeAssistant asks its OfficeBuild for them, and unpacks the template with one Maven command, needing no `pom.xml`.
 Locally, `mvn install` of the template puts it in `~/.m2`, which local development mounts.
 
+The template is released on its own, whenever it changes, as one zip on Maven Central holding the application without `target`, `node_modules` or `dist`.
+Its CI tests it against the current platform, so it is always a working application.
+The platform BOM names its version, so the template never names the version of the OfficeBuild that seeds it. That breaks what would otherwise be a loop.
+Seeding sets what belongs to the person and to the image:
+
+* The platform version, `officebuild-version`, to OfficeAssistant's own OfficeBuild's.
+* The version of `@officefloor/officecloud-vite`, the front end's plugin, to the platform's.
+* The application's name, `<application>`, from the requirements summary, in lower case with hyphens, unique among the person's applications.
+
+The AWS Region is set at the first release, when the AI suggests the one nearest the person's customers and the person confirms it.
+
+Every component's MCP server, such as `officecloud-vite-mcp` for front ends, is installed in OfficeAssistant's image at fixed versions, never fetched or installed by the application, so a newly seeded application can be built before its packages are installed.
+What reaches a person is only what OfficeBootstrap's end to end tests proved together.
+
 It holds only the bare basics. Every other component, such as sign in or a database, is added by the AI only when the application needs it, so its code and AWS costs stay as small as it is:
 
 * An OfficeFloor back end, with one endpoint.
-* A TanStack front end, with one page calling that endpoint, built by Vite with `officecloud-vite-plugin`, and `officecloud.json` naming its MCP server.
+* A TanStack front end, with one page calling that endpoint, built by Vite with `@officefloor/officecloud-vite`, and `officecloud.json` naming its MCP server.
+* Usage metrics, recorded from the first run, once OfficeCloud's metrics part is built. The template is first released with them.
 * The folders the life of an application uses, ready: `seed` for the data it starts with, `changes` for each change's history, and the black box tests, with a Playwright test of the page and an API test of the endpoint, each with its own data.
 * `AGENTS.md`, the guide for the AI, saying how the application is laid out, how to add components, and the rules of each stage. The AI interface requires every AI to read it.
 

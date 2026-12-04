@@ -20,7 +20,7 @@ import tools.jackson.databind.ObjectMapper;
  *
  * <pre>
  * { "components": [ { "name": "web", "folder": "web",
- *     "server": { "command": "pnpm", "args": [ "exec", "officecloud-vite-mcp", "${folder}" ] } } ] }
+ *     "server": { "command": "officecloud-vite-mcp", "args": [ "${folder}" ] } } ] }
  * </pre>
  *
  * The back end, built with Maven, needs no entry.
