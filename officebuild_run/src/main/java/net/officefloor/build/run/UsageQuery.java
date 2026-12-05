@@ -1,4 +1,4 @@
-package net.officefloor.build.maven.run;
+package net.officefloor.build.run;
 
 import java.time.Clock;
 import java.time.Duration;

@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<modelVersion>4.0.0</modelVersion>
+
+	<name>OfficeBuild Run</name>
+	<description>Runs an application locally on AWS Emulator, as on AWS, the same way from Maven, from the black box tests and from an IDE.</description>
+
+	<parent>
+		<groupId>net.officefloor.build</groupId>
+		<artifactId>officebuild</artifactId>
+		<version>${revision}</version>
+		<relativePath>..</relativePath>
+	</parent>
+	<artifactId>officebuild_run</artifactId>
+
+	<dependencies>
+		<dependency>
+			<groupId>net.officefloor.build</groupId>
+			<artifactId>officebuild_deployer</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>net.officefloor.cloud</groupId>
+			<artifactId>officecloud_cloudformation</artifactId>
+		</dependency>
+		<!-- AWS Emulator, kept running, and its local function URL -->
+		<dependency>
+			<groupId>net.officefloor.cloud</groupId>
+			<artifactId>officecloud_awsemulator</artifactId>
+		</dependency>
+		<!-- The function's lines, to its log group -->
+		<dependency>
+			<groupId>software.amazon.awssdk</groupId>
+			<artifactId>cloudwatchlogs</artifactId>
+			<exclusions>
+				<exclusion>
+					<groupId>software.amazon.awssdk</groupId>
+					<artifactId>apache-client</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>software.amazon.awssdk</groupId>
+					<artifactId>netty-nio-client</artifactId>
+				</exclusion>
+			</exclusions>
+		</dependency>
+		<!-- The extension running the application for the black box tests -->
+		<dependency>
+			<groupId>org.junit.jupiter</groupId>
+			<artifactId>junit-jupiter-api</artifactId>
+			<scope>provided</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.junit.jupiter</groupId>
+			<artifactId>junit-jupiter</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<!-- Checking what the application stored -->
+		<dependency>
+			<groupId>software.amazon.awssdk</groupId>
+			<artifactId>dynamodb</artifactId>
+			<scope>test</scope>
+		</dependency>
+	</dependencies>
+
+</project>

@@ -345,8 +345,8 @@ public class OfficeBuildMcp {
 						(arguments, asker, progress, exchange) -> tools.build(Boolean.TRUE.equals(arguments.get("tests")),
 								strings(arguments.get("properties")), progress)),
 				tool(json, "run", "Run the application locally",
-						"Runs the application locally, as on AWS, until stopped: builds it, starts AWS Emulator afresh, deploys"
-								+ " what it uses, loads its seed data, puts back the usage kept of the change, then starts it."
+						"Runs the application locally, as on AWS, until stopped: builds it, ensures AWS Emulator is running,"
+								+ " removes what the application deployed to it before, deploys what it uses, loads its seed data, puts back the usage kept of the change, then starts it."
 								+ " Stops it first if running. Gives a fixed status: running with its address, or build_failed,"
 								+ " emulator_not_started, deploy_failed, seed_not_loaded, usage_not_restored or"
 								+ " application_not_started, with a message saying what is wrong. On seed_not_loaded,"

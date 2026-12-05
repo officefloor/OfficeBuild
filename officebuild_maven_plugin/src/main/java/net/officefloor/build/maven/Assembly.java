@@ -118,16 +118,7 @@ class Assembly {
 	 * @return Folder of its files, or <code>null</code> if not found.
 	 */
 	static Path filesFolder(Path location) {
-		if (!Files.isDirectory(location)) {
-			return null;
-		}
-		for (String relative : ComponentDefinition.FOLDER_LOCATIONS) {
-			Path file = location.resolve(relative);
-			if (Files.isRegularFile(file) && file.getParent().getFileName().toString().equals(".officecloud")) {
-				return file.getParent().getParent();
-			}
-		}
-		return null;
+		return net.officefloor.build.run.RunDescription.filesFolder(location);
 	}
 
 }

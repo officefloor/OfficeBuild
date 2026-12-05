@@ -1,7 +1,8 @@
-package net.officefloor.build.maven.run;
+package net.officefloor.build.run;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Method;
@@ -64,6 +65,21 @@ public class FunctionRunner {
 		int separator = handler.indexOf("::");
 		String className = (separator < 0) ? handler : handler.substring(0, separator);
 		String methodName = (separator < 0) ? "handleRequest" : handler.substring(separator + 2);
+
+		// Ends with whatever started it, even if it stopped without stopping this,
+		// as its end closes this input
+		Thread parent = new Thread(() -> {
+			try {
+				while (System.in.read() >= 0) {
+					// Nothing is sent, only the end
+				}
+			} catch (IOException ex) {
+				// Ended
+			}
+			System.exit(0);
+		}, "officebuild-parent");
+		parent.setDaemon(true);
+		parent.start();
 
 		// Answer from the start, so starting is seen
 		Class<?> handlerClass = Class.forName(className);

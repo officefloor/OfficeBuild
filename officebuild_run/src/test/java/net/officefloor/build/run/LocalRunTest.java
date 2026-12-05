@@ -1,4 +1,4 @@
-package net.officefloor.build.maven.run;
+package net.officefloor.build.run;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -18,16 +18,22 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import net.officefloor.cloud.awsemulator.AbstractAwsEmulatorConnectJunit;
+import net.officefloor.cloud.awsemulator.AwsEmulator;
 import net.officefloor.cloud.awsemulator.UsesAwsEmulatorTest;
 import net.officefloor.cloud.cloudformation.AfterDeploymentContext;
-import net.officefloor.cloud.cloudformation.ApplicationAssembly;
 import net.officefloor.cloud.cloudformation.CloudFormationTemplate;
+import net.officefloor.cloud.cloudformation.ComponentDefinition;
 import net.officefloor.cloud.cloudformation.FrontDoor;
 import net.officefloor.cloud.cloudformation.SeedType;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
+import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
+import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 
 /**
  * Tests the {@link LocalRun}: the application run locally on AWS Emulator in
@@ -61,9 +67,10 @@ public class LocalRunTest {
 	}
 
 	/**
-	 * Writes the application's deployment, as the key command does.
+	 * Makes the application, one component, described as its build describes
+	 * it.
 	 */
-	private static Path deployment(Path directory, boolean isFailOpen) throws Exception {
+	private static RunDescription application(Path directory, boolean isFailOpen) throws Exception {
 		CloudFormationTemplate main = new CloudFormationTemplate();
 		main.addResource("LogGroupApp", "AWS::Logs::LogGroup",
 				Map.of("LogGroupName", CloudFormationTemplate.sub("/aws/lambda/${AWS::StackName}-app")));
@@ -84,17 +91,31 @@ public class LocalRunTest {
 						Map.of("LogGroup", CloudFormationTemplate.ref("LogGroupApp")), "Environment",
 						Map.of("Variables", variables)))
 				.notRunLocally();
-		Path deployment = directory.resolve("deployment");
-		ApplicationAssembly.write(main, List.of("app"), deployment);
-		return deployment;
+		Path component = directory.resolve("app");
+		Path definition = component.resolve("target/classes").resolve(ComponentDefinition.JAR_ENTRY);
+		Files.createDirectories(definition.getParent());
+		Files.writeString(definition, ComponentDefinition.write(main, "app"));
+		Path classes = Path.of(TestHandler.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+		RunDescription description = new RunDescription("run-test", List.of(component), List.of(classes.toString()),
+				directory, component);
+		description.write();
+		return description;
 	}
 
 	private static LocalRun.Configuration configuration(Path directory, boolean isFailOpen, UsageFiles usage,
 			List<String> lines) throws Exception {
-		Path classes = Path.of(TestHandler.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-		return new LocalRun.Configuration(deployment(directory, isFailOpen), "run-test", List.of(classes.toString()),
-				directory.resolve("seed"), directory.resolve("work")).usage(usage)
-				.emulator(LocalEmulator.Mode.DOCKER, EMULATOR_PORT).port(0).lines(lines::add);
+		return application(directory, isFailOpen).configure(directory.resolve("work"), (message) -> {
+		}).usage(usage).emulator(AwsEmulator.getConfiguredMode(), EMULATOR_PORT).port(0).lines(lines::add);
+	}
+
+	/**
+	 * Each test run starts with a clean emulator, as the tests' own do.
+	 */
+	@BeforeAll
+	public static void cleanEmulator() throws Exception {
+		if (!AbstractAwsEmulatorConnectJunit.isSkipAwsEmulator()) {
+			AwsEmulator.stop(EMULATOR_PORT);
+		}
 	}
 
 	private static String get(LocalRun run, String path) throws Exception {
@@ -104,8 +125,7 @@ public class LocalRunTest {
 	}
 
 	private static List<Map<String, String>> query(LocalRun run, String query) throws Exception {
-		try (LocalEmulator emulator = LocalEmulator.connect(EMULATOR_PORT);
-				CloudWatchLogsClient logs = emulator.configure(CloudWatchLogsClient.builder()).build()) {
+		try (CloudWatchLogsClient logs = run.getEmulator().configure(CloudWatchLogsClient.builder()).build()) {
 
 			// Lines are sent in the background
 			for (int i = 0; i < 50; i++) {
@@ -149,7 +169,7 @@ public class LocalRunTest {
 		}
 		assertTrue(Files.notExists(directory.resolve("work").resolve(LocalRun.RUN_FILE)), "Gone once stopped");
 
-		// The emulator starts empty, so the usage of the change and where it started is put back
+		// What was deployed is removed, so the usage of the change and where it started is put back
 		Path started = directory.resolve("changes/change-1/0007.usage.jsonl");
 		Files.createDirectories(started.getParent());
 		Files.writeString(started, "{\"usage\":\"page\",\"visit\":\"visit-0001\",\"path\":\"/\",\"change\":"
@@ -180,6 +200,134 @@ public class LocalRunTest {
 				() -> LocalRun.start(configuration(directory, true, null, new ArrayList<>())));
 		assertEquals(LocalRun.Status.APPLICATION_NOT_STARTED, failure.getStatus());
 		assertTrue(failure.getMessage().contains("Told to fail"), failure.getMessage());
+	}
+
+	@UsesAwsEmulatorTest
+	public void emulatorKeptRunning(@TempDir Path directory) throws Exception {
+		try (LocalRun run = LocalRun.start(configuration(directory, false, null, new ArrayList<>()))) {
+			try (DynamoDbClient dynamo = run.getEmulator().configure(DynamoDbClient.builder()).build()) {
+				String table = dynamo.listTables().tableNames().stream().filter((name) -> name.startsWith("run-test"))
+						.findFirst().orElseThrow();
+				dynamo.putItem((request) -> request.tableName(table)
+						.item(Map.of("pk", AttributeValue.fromS("made-while-trying"))));
+			}
+		}
+		assertTrue(AwsEmulator.tryConnect(EMULATOR_PORT).isPresent(), "Kept running once stopped");
+
+		// Started quickly, with what was there before removed
+		List<String> progress = new ArrayList<>();
+		LocalRun.Configuration again = configuration(directory, false, null, new ArrayList<>())
+				.progress(progress::add);
+		long start = System.currentTimeMillis();
+		try (LocalRun run = LocalRun.start(again)) {
+			long took = System.currentTimeMillis() - start;
+			assertTrue(progress.stream().noneMatch((message) -> message.startsWith("Starting AWS Emulator")),
+					progress.toString());
+			assertTrue(progress.contains("Removing run-test"), progress.toString());
+			try (DynamoDbClient dynamo = run.getEmulator().configure(DynamoDbClient.builder()).build()) {
+				String table = dynamo.listTables().tableNames().stream().filter((name) -> name.startsWith("run-test"))
+						.findFirst().orElseThrow();
+				assertEquals(0, dynamo.scan((request) -> request.tableName(table)).count(), "Only the seed data");
+			}
+			System.out.println("Run again in " + took + " ms");
+		}
+	}
+
+	@UsesAwsEmulatorTest
+	public void leftoverRestartsClean(@TempDir Path directory) throws Exception {
+
+		// Something left in the emulator stopping the application deploying
+		try (LocalRun run = LocalRun.start(configuration(directory, false, null, new ArrayList<>()))) {
+			// Running, so the emulator is up
+		}
+		AwsEmulator emulator = AwsEmulator.connect(EMULATOR_PORT, Duration.ofSeconds(5));
+		try (CloudWatchLogsClient logs = emulator.configure(CloudWatchLogsClient.builder()).build()) {
+			logs.deleteLogGroup((request) -> request.logGroupName("/aws/lambda/run-test-app"));
+		}
+		try (CloudFormationClient cloudFormation = emulator.configure(CloudFormationClient.builder()).build()) {
+			cloudFormation.deleteStack((request) -> request.stackName("run-test"));
+		}
+		try (CloudWatchLogsClient logs = emulator.configure(CloudWatchLogsClient.builder()).build()) {
+			for (int i = 0; i < 50; i++) {
+				try {
+					logs.createLogGroup((request) -> request.logGroupName("/aws/lambda/run-test-app"));
+					break;
+				} catch (Exception ex) {
+					Thread.sleep(200); // until the stack is removed
+				}
+			}
+		}
+
+		// Started clean, so it runs as it would
+		List<String> progress = new ArrayList<>();
+		try (LocalRun run = LocalRun.start(
+				configuration(directory, false, null, new ArrayList<>()).progress(progress::add))) {
+			assertEquals("Hello from /api/orders", get(run, "/api/orders"));
+			assertTrue(progress.stream().anyMatch((message) -> message.startsWith("Starting AWS Emulator afresh")),
+					progress.toString());
+		}
+	}
+
+	@UsesAwsEmulatorTest
+	public void runsForBlackBoxTests(@TempDir Path directory) throws Exception {
+		application(directory, false);
+		Path data = Files.createDirectories(directory.resolve("tests/data"));
+		List<String> output = new ArrayList<>();
+		LocalRunExtension extension = new LocalRunExtension().project(directory).seed(data)
+				.emulatorPort(EMULATOR_PORT).output(output::add);
+		extension.start();
+		try {
+			HttpClient client = HttpClient.newBuilder().sslContext(extension.getFunctionUrl().getSslContext()).build();
+			assertEquals("Hello from /api/orders", client.send(
+					HttpRequest.newBuilder(extension.getUrl().resolve("/api/orders")).GET().build(),
+					HttpResponse.BodyHandlers.ofString()).body());
+			assertTrue(output.contains("Loading seed data local-run-test"), output.toString());
+			assertTrue(extension.getEmulator().getEndpoint().toString().endsWith(":" + EMULATOR_PORT));
+		} finally {
+			extension.stop();
+		}
+		assertThrows(IllegalStateException.class, extension::getUrl, "Stopped");
+	}
+
+	@Test
+	public void functionEndsWithWhatStartedIt(@TempDir Path directory) throws Exception {
+		Path classes = Path.of(TestHandler.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+		Path runner = FunctionProcess.writeRunner(directory.resolve("runner"));
+		Process function = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp",
+				classes + java.io.File.pathSeparator + runner, FunctionRunner.class.getName(),
+				String.valueOf(FunctionProcess.freePort()), TestHandler.class.getName() + "::handleRequest")
+				.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+		try {
+			Thread.sleep(1000);
+			assertTrue(function.isAlive(), "Runs while what started it runs");
+
+			// Its input closes as what started it ends, however it ends
+			function.getOutputStream().close();
+			assertTrue(function.waitFor(10, java.util.concurrent.TimeUnit.SECONDS), "Ended");
+		} finally {
+			function.destroyForcibly();
+		}
+	}
+
+	@Test
+	public void describedByTheBuild(@TempDir Path directory) throws Exception {
+		Files.createDirectories(directory.resolve("changes"));
+		Path project = Files.createDirectories(directory.resolve("app"));
+		assertEquals(directory, RunDescription.findApplicationFolder(project));
+		RunDescription description = new RunDescription("shop", List.of(project, directory.resolve("web")),
+				List.of("app/target/classes"), directory, project);
+		description.write();
+
+		// Found from the project or the application's folder
+		for (Path folder : new Path[] { project, directory }) {
+			RunDescription found = RunDescription.find(folder);
+			assertEquals("shop", found.getApplication());
+			assertEquals(directory, found.getApplicationFolder());
+			assertEquals(project, found.getProject());
+		}
+		IllegalStateException notBuilt = assertThrows(IllegalStateException.class,
+				() -> RunDescription.find(directory.resolve("changes")));
+		assertTrue(notBuilt.getMessage().contains("Build it first"), notBuilt.getMessage());
 	}
 
 	@Test

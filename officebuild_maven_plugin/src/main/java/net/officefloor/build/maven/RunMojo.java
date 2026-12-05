@@ -5,7 +5,6 @@ import java.net.URLClassLoader;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 import org.apache.maven.plugin.AbstractMojo;
@@ -15,18 +14,20 @@ import org.apache.maven.plugins.annotations.Mojo;
 import org.apache.maven.plugins.annotations.Parameter;
 import org.apache.maven.plugins.annotations.ResolutionScope;
 
-import net.officefloor.build.maven.run.LocalEmulator;
-import net.officefloor.build.maven.run.LocalRun;
-import net.officefloor.build.maven.run.UsageFiles;
-import net.officefloor.cloud.cloudformation.Upload;
+import net.officefloor.build.run.RunDescription;
+import net.officefloor.cloud.awsemulator.AwsEmulator;
+import net.officefloor.build.run.LocalRun;
+import net.officefloor.build.run.UsageFiles;
 import tools.jackson.databind.ObjectMapper;
 
 /**
  * <p>
- * Runs the application locally, as on AWS, until stopped: starts AWS Emulator
- * afresh, deploys what the function uses, loads the seed data from
- * <code>seed</code>, puts back the usage kept in <code>changes</code>, then
- * runs the function behind a local function URL serving the front end.
+ * Runs the application locally, as on AWS, until stopped, through
+ * {@link LocalRun}: ensures AWS Emulator is running, removes what the
+ * application deployed to it before, deploys what the function uses, loads the
+ * seed data from <code>seed</code>, puts back the usage kept in
+ * <code>changes</code>, then runs the function behind a local function URL
+ * serving the front end. Stopping it leaves the emulator running.
  * <p>
  * Run it in the project of the application's back end, once built. Each
  * status is written as one line, <code>OFFICEBUILD_RUN</code> followed by its
@@ -70,7 +71,7 @@ public class RunMojo extends AbstractMojo {
 	 * Folder of the application: holding <code>seed</code> and
 	 * <code>changes</code>. Where Maven is run, by default.
 	 */
-	@Parameter(property = "officebuild.applicationFolder", defaultValue = "${session.executionRootDirectory}")
+	@Parameter(property = "officebuild.applicationFolder")
 	File applicationFolder;
 
 	/**
@@ -89,8 +90,15 @@ public class RunMojo extends AbstractMojo {
 	/**
 	 * Port of AWS Emulator.
 	 */
-	@Parameter(property = "officebuild.emulatorPort", defaultValue = "9297")
+	@Parameter(property = "officebuild.emulatorPort", defaultValue = "" + LocalRun.RUN_EMULATOR_PORT)
 	int emulatorPort;
+
+	/**
+	 * Port a debugger attaches to the function on, on loopback only. None when
+	 * not given.
+	 */
+	@Parameter(property = "officebuild.debug", defaultValue = "0")
+	int debugPort;
 
 	/**
 	 * Change being worked on, whose usage is put back, such as
@@ -130,14 +138,15 @@ public class RunMojo extends AbstractMojo {
 	@Override
 	public void execute() throws MojoExecutionException, MojoFailureException {
 		Path base = this.baseDirectory.toPath().toAbsolutePath().normalize();
-		Path folder = this.applicationFolder.toPath().toAbsolutePath().normalize();
-		Path output = Assembly.defaultDirectory(base, LOCAL_ENVIRONMENT);
 
-		// What to run
-		LocalEmulator.Mode mode;
+		// What to run, as the build describes it for the tests and an IDE
+		RunDescription description = description(this.components, this.application, this.classpathElements,
+				this.baseDirectory, this.applicationFolder);
+		Path folder = description.getApplicationFolder();
+		AwsEmulator.Mode mode;
 		UsageFiles usage;
 		try {
-			mode = LocalEmulator.Mode.valueOf(this.emulator.toUpperCase(Locale.ROOT));
+			mode = AwsEmulator.Mode.of(this.emulator);
 			usage = new UsageFiles(folder.resolve("changes"), this.change,
 					(this.prompt == null) ? null : UsageFiles.Prompt.parse(this.prompt),
 					(this.startedFrom == null) ? null : UsageFiles.Prompt.parse(this.startedFrom),
@@ -145,22 +154,15 @@ public class RunMojo extends AbstractMojo {
 		} catch (IllegalArgumentException ex) {
 			throw new MojoFailureException(ex.getMessage(), ex);
 		}
-		Assembly assembled = new Assembly(this.components, base, output, getLog());
 		Path work = base.resolve("target").resolve("officebuild").resolve("run");
-		LocalRun.Configuration configuration = new LocalRun.Configuration(output, this.application,
-				this.classpathElements, folder.resolve("seed"), work)
-				.usage(usage).emulator(mode, this.emulatorPort).port(this.port).progress(getLog()::info)
-				.lines((line) -> getLog().info("[" + this.application + "] " + line));
-		for (Upload upload : assembled.assembly.getTemplate().getUploads()) {
-			if (Upload.FILES.equals(upload.getType())) {
-				Path location = assembled.locations.get(upload.getComponent());
-				Path files = (location == null) ? null : Assembly.filesFolder(location);
-				if (files == null) {
-					throw new MojoFailureException("No built files of " + upload.getComponent() + ". Build it first");
-				}
-				configuration.frontEnd(files);
-			}
+		LocalRun.Configuration configuration;
+		try {
+			configuration = description.configure(work, getLog()::info);
+		} catch (Exception ex) {
+			throw new MojoFailureException(ex.getMessage(), ex);
 		}
+		configuration.usage(usage).emulator(mode, this.emulatorPort).port(this.port).debug(this.debugPort)
+				.lines((line) -> getLog().info("[" + this.application + "] " + line));
 
 		// Run, finding the seed types and work in the modules the application uses
 		LocalRun run;
@@ -192,6 +194,29 @@ public class RunMojo extends AbstractMojo {
 		} finally {
 			thread.setContextClassLoader(previous);
 		}
+	}
+
+	/**
+	 * Describes what to run.
+	 *
+	 * @param components        Components, relative to the project or absolute.
+	 * @param application       Name of the application.
+	 * @param classPath         Runtime class path of the project.
+	 * @param project           Directory of the project.
+	 * @param applicationFolder Folder of the application, or <code>null</code>
+	 *                          to find it.
+	 * @return {@link RunDescription}.
+	 */
+	static RunDescription description(List<File> components, String application, List<String> classPath,
+			File project, File applicationFolder) {
+		Path base = project.toPath().toAbsolutePath().normalize();
+		List<Path> locations = components.stream()
+				.map((component) -> (component.isAbsolute() ? component.toPath() : base.resolve(component.toPath()))
+						.normalize())
+				.toList();
+		Path folder = (applicationFolder != null) ? applicationFolder.toPath().toAbsolutePath().normalize()
+				: RunDescription.findApplicationFolder(base);
+		return new RunDescription(application, locations, classPath, folder, base);
 	}
 
 	/**

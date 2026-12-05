@@ -1,4 +1,4 @@
-package net.officefloor.build.maven.run;
+package net.officefloor.build.run;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -92,6 +92,11 @@ public class FunctionProcess implements FunctionInvoker, AutoCloseable {
 
 	private final Process process;
 
+	/**
+	 * Input of the function, kept open while this JVM runs.
+	 */
+	private final java.io.OutputStream input;
+
 	private final URI address;
 
 	private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
@@ -106,23 +111,29 @@ public class FunctionProcess implements FunctionInvoker, AutoCloseable {
 	 * @param classPath   Class path of the application.
 	 * @param runner      Folder holding the {@link FunctionRunner}.
 	 * @param environment Environment of the function.
+	 * @param debugPort   Port a debugger attaches to, on loopback only, or 0 for
+	 *                    none.
 	 * @param lines       Receives each line the function writes.
 	 * @throws Exception If fails to start, with why.
 	 */
 	public FunctionProcess(String handler, List<String> classPath, Path runner, Map<String, String> environment,
-			Consumer<String> lines) throws Exception {
+			int debugPort, Consumer<String> lines) throws Exception {
 		int port = freePort();
 		this.address = URI.create("http://127.0.0.1:" + port);
 		List<String> entries = new ArrayList<>(classPath);
 		entries.add(runner.toString());
-		List<String> command = List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString(), "-cp",
-				String.join(java.io.File.pathSeparator, entries), FunctionRunner.class.getName(), String.valueOf(port),
-				handler);
+		List<String> command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString()));
+		if (debugPort > 0) {
+			command.add("-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:" + debugPort);
+		}
+		command.addAll(List.of("-cp", String.join(java.io.File.pathSeparator, entries), FunctionRunner.class.getName(),
+				String.valueOf(port), handler));
 		ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
 		REMOVED.forEach(builder.environment()::remove);
 		builder.environment().putAll(environment);
 		this.process = builder.start();
-		this.process.getOutputStream().close();
+		// Kept open, so the function ends once this JVM ends, however it ends
+		this.input = this.process.getOutputStream();
 		this.reader = new Thread(() -> {
 			try (BufferedReader reader = new BufferedReader(
 					new InputStreamReader(this.process.getInputStream(), StandardCharsets.UTF_8))) {
@@ -203,6 +214,11 @@ public class FunctionProcess implements FunctionInvoker, AutoCloseable {
 
 	@Override
 	public void close() throws Exception {
+		try {
+			this.input.close();
+		} catch (IOException ex) {
+			// Already ended
+		}
 		this.process.destroy();
 		if (!this.process.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) {
 			this.process.destroyForcibly();

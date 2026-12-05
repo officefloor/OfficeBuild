@@ -15,9 +15,9 @@ import org.apache.maven.plugin.MojoFailureException;
 import org.apache.maven.plugins.annotations.Mojo;
 import org.apache.maven.plugins.annotations.Parameter;
 
-import net.officefloor.build.maven.run.LocalEmulator;
-import net.officefloor.build.maven.run.LocalRun;
-import net.officefloor.build.maven.run.UsageQuery;
+import net.officefloor.build.run.LocalRun;
+import net.officefloor.cloud.awsemulator.AwsEmulator;
+import net.officefloor.build.run.UsageQuery;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -72,10 +72,11 @@ public class UsageMojo extends AbstractMojo {
 			this.fail("not_running", "The application is not running. Run it first");
 		}
 		JsonNode run;
-		LocalEmulator emulator;
+		AwsEmulator emulator;
 		try {
 			run = mapper.readTree(Files.readString(running));
-			emulator = LocalEmulator.connect(run.path("emulatorPort").asInt(9297));
+			emulator = AwsEmulator.connect(run.path("emulatorPort").asInt(LocalRun.RUN_EMULATOR_PORT),
+					Duration.ofSeconds(5));
 		} catch (Exception ex) {
 			this.fail("not_running", "The application is not running. Run it first");
 			return;

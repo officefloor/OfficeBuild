@@ -67,6 +67,14 @@
 				<scope>import</scope>
 			</dependency>
 			<!-- ================================================ -->
+			<!-- Running the application locally, for its black box tests and an IDE -->
+			<!-- ================================================ -->
+			<dependency>
+				<groupId>net.officefloor.build</groupId>
+				<artifactId>officebuild_run</artifactId>
+				<version>${revision}</version>
+			</dependency>
+			<!-- ================================================ -->
 			<!-- The template, a zip OfficeAssistant seeds new applications from -->
 			<!-- ================================================ -->
 			<dependency>

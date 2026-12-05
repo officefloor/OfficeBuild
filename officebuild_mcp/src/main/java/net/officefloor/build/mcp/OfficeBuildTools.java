@@ -234,9 +234,11 @@ public class OfficeBuildTools {
 	/**
 	 * <p>
 	 * Runs the application locally, as on AWS, stopping it first if running:
-	 * builds it, then starts AWS Emulator afresh, deploys what the function uses,
-	 * loads the seed data, puts back the usage kept of the change, and starts
-	 * it. It keeps running until stopped.
+	 * builds it, then ensures AWS Emulator is running, removes what the
+	 * application deployed to it before, deploys what the function uses, loads
+	 * the seed data, puts back the usage kept of the change, and starts it. It
+	 * keeps running until stopped. Stopping it leaves the emulator running, so
+	 * the next run starts quickly.
 	 * <p>
 	 * Gives a fixed status: <code>running</code> with its address, or a failure
 	 * such as <code>build_failed</code> or <code>seed_not_loaded</code>, with a

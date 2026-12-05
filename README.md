@@ -13,7 +13,8 @@ OfficeAssistant starts `officebuild_mcp` over HTTP on port 7879, on the Docker n
 
 | Module | Holds |
 | --- | --- |
-| `officebuild_maven_plugin` | Artifact `officebuild-maven-plugin`. Goals `officebuild:describe`, which writes a component's definition while it builds, running OfficeCloud's describe; `officebuild:assemble`, the key command, which puts an application together from its components' definitions and writes the stacks to `target/officebuild/<environment>`; `officebuild:deploy`; `officebuild:destroy`; and `officebuild:user` |
+| `officebuild_maven_plugin` | Artifact `officebuild-maven-plugin`. Goals `officebuild:describe`, which writes a component's definition while it builds, running OfficeCloud's describe; `officebuild:assemble`, the key command, which puts an application together from its components' definitions and writes the stacks to `target/officebuild/<environment>`; `officebuild:deploy`; `officebuild:destroy`; `officebuild:user`; `officebuild:run`, which runs the application locally on AWS Emulator; and `officebuild:usage`, which asks what was done in it |
+| `officebuild_run` | Runs an application locally on AWS Emulator, kept running between runs, as on AWS. The one way for `officebuild:run`, the black box tests' JUnit extension `LocalRunExtension`, and `RunLocally` from an IDE |
 | `officebuild_deployer` | Deploys what the key command wrote into an AWS account, through CloudFormation change sets, and removes it again. Java API `Deployer` |
 | `officebuild_mcp` | An MCP server any AI agent can use to build, deploy, remove and add users, with passwords typed by the person on a page of its own, never through the AI. It coordinates each component's own MCP server |
 

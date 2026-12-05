@@ -1,4 +1,4 @@
-package net.officefloor.build.maven.run;
+package net.officefloor.build.run;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -16,16 +16,31 @@ import java.util.function.Consumer;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509TrustManager;
 
+import net.officefloor.build.deployer.AwsAccess;
 import net.officefloor.build.deployer.Deployer;
+import net.officefloor.cloud.awsemulator.AwsEmulator;
 import net.officefloor.cloud.awsemulator.lambda.LocalFunctionUrl;
+import software.amazon.awssdk.awscore.client.builder.AwsClientBuilder;
+import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
+import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 
 /**
  * <p>
- * Runs the application locally, as on AWS: starts AWS Emulator afresh, deploys
- * what the function uses, loads the seed data, puts back the usage lines of
- * the change, then starts the function behind a local function URL serving
- * the front end.
+ * Runs the application locally, as on AWS: ensures AWS Emulator is running,
+ * removes what the application deployed to it before, deploys what the
+ * function uses, loads the seed data, puts back the usage lines of the change,
+ * then starts the function behind a local function URL serving the front end.
+ * <p>
+ * The emulator is kept running, as the tests keep it, so each run starts
+ * quickly. Removing what was deployed is the deployer's own removal, as on AWS.
+ * Should removing or deploying fail, other than by the seed data, the emulator
+ * is restarted clean and the application deployed once more, so what was left
+ * by an earlier run never changes what is tried.
+ * <p>
+ * It is the one way an application runs locally: <code>officebuild:run</code>,
+ * {@link LocalRunExtension} for the black box tests, and {@link RunLocally}
+ * from an IDE.
  * <p>
  * Each failure has a fixed {@link Status}, with a message saying what is
  * wrong, so a tool can act on the status and give the message to the AI.
@@ -123,11 +138,13 @@ public class LocalRun implements AutoCloseable {
 
 		Path work;
 
-		LocalEmulator.Mode emulatorMode = LocalEmulator.Mode.AUTO;
+		AwsEmulator.Mode emulatorMode = AwsEmulator.Mode.AUTO;
 
-		int emulatorPort = 9297;
+		int emulatorPort = RUN_EMULATOR_PORT;
 
-		int port = 8443;
+		int port = DEFAULT_PORT;
+
+		int debugPort = 0;
 
 		Consumer<String> progress = (message) -> {
 		};
@@ -166,6 +183,17 @@ public class LocalRun implements AutoCloseable {
 		}
 
 		/**
+		 * Loads other seed data, such as the black box tests' own.
+		 *
+		 * @param seed Folder of the seed data.
+		 * @return <code>this</code>.
+		 */
+		public Configuration seed(Path seed) {
+			this.seed = seed;
+			return this;
+		}
+
+		/**
 		 * Keeps the usage lines, and puts back those kept.
 		 *
 		 * @param usage {@link UsageFiles}.
@@ -179,11 +207,11 @@ public class LocalRun implements AutoCloseable {
 		/**
 		 * Specifies how the emulator runs.
 		 *
-		 * @param mode {@link LocalEmulator.Mode}.
+		 * @param mode {@link AwsEmulator.Mode}.
 		 * @param port Port of the emulator.
 		 * @return <code>this</code>.
 		 */
-		public Configuration emulator(LocalEmulator.Mode mode, int port) {
+		public Configuration emulator(AwsEmulator.Mode mode, int port) {
 			this.emulatorMode = mode;
 			this.emulatorPort = port;
 			return this;
@@ -197,6 +225,17 @@ public class LocalRun implements AutoCloseable {
 		 */
 		public Configuration port(int port) {
 			this.port = port;
+			return this;
+		}
+
+		/**
+		 * Lets a debugger attach to the function, on loopback only.
+		 *
+		 * @param port Port the debugger attaches to, or 0 for none.
+		 * @return <code>this</code>.
+		 */
+		public Configuration debug(int port) {
+			this.debugPort = port;
 			return this;
 		}
 
@@ -223,6 +262,28 @@ public class LocalRun implements AutoCloseable {
 			return this;
 		}
 	}
+
+	/**
+	 * Port of the application run to try it.
+	 */
+	public static final int DEFAULT_PORT = 8443;
+
+	/**
+	 * Port of the emulator an application runs on to try it, apart from the
+	 * emulators of tests.
+	 */
+	public static final int RUN_EMULATOR_PORT = 9497;
+
+	/**
+	 * Port of the emulator the black box tests run the application on, apart
+	 * from the one it runs on to try it, so testing never changes what is tried.
+	 */
+	public static final int TEST_EMULATOR_PORT = 9597;
+
+	/**
+	 * Longest to wait for the emulator to start.
+	 */
+	private static final java.time.Duration EMULATOR_TIMEOUT = java.time.Duration.ofMinutes(2);
 
 	/**
 	 * File of the application's certificate, made for each run, so a browser can
@@ -256,7 +317,7 @@ public class LocalRun implements AutoCloseable {
 
 	private final Configuration configuration;
 
-	private LocalEmulator emulator;
+	private AwsEmulator emulator;
 
 	private CloudWatchLogsClient logs;
 
@@ -275,25 +336,44 @@ public class LocalRun implements AutoCloseable {
 	private void start() throws RunFailure {
 		Configuration config = this.configuration;
 
-		// The emulator, afresh
+		// The emulator, kept running
 		try {
-			this.emulator = LocalEmulator.start(config.emulatorMode, config.emulatorPort,
-					config.work.resolve("aws-emulator.log"), config.progress);
+			this.emulator = AwsEmulator.ensureRunning(config.emulatorMode, config.emulatorPort, 0, null,
+					EMULATOR_TIMEOUT, config.progress);
 		} catch (Exception ex) {
 			throw new RunFailure(Status.EMULATOR_NOT_STARTED, "AWS Emulator did not start: " + ex.getMessage(), ex);
 		}
 
-		// What the function uses, and the seed data
-		Deployer.LocalResult deployed;
+		// What the function uses, and the seed data, in place of what was there
 		try {
 			int port = (config.port == 0) ? FunctionProcess.freePort() : config.port;
 			this.address = "https://localhost:" + port;
-			deployed = new Deployer(new Deployer.Configuration(config.deployment, config.application,
-					LocalEmulator.REGION, this.emulator.getAccess()).progress(config.progress)
-					.timing(java.time.Duration.ofMillis(200), java.time.Duration.ofMinutes(5)))
-					.deployLocally(this.address, config.seed);
+		} catch (Exception ex) {
+			throw new RunFailure(Status.APPLICATION_NOT_STARTED, "No free port: " + ex.getMessage(), ex);
+		}
+		Deployer.LocalResult deployed;
+		try {
+			try {
+				deployed = this.deploy();
+			} catch (Deployer.SeedNotLoadedException ex) {
+				throw ex;
+			} catch (Exception ex) {
+
+				// Clean, so nothing left before decides what is tried
+				config.progress.accept("Starting AWS Emulator afresh, as " + ex.getMessage());
+				try {
+					this.emulator = AwsEmulator.restart(config.emulatorMode, config.emulatorPort, 0, null,
+							EMULATOR_TIMEOUT, config.progress);
+				} catch (Exception restartFailure) {
+					throw new RunFailure(Status.EMULATOR_NOT_STARTED,
+							"AWS Emulator did not start: " + restartFailure.getMessage(), restartFailure);
+				}
+				deployed = this.deploy();
+			}
 		} catch (Deployer.SeedNotLoadedException ex) {
 			throw new RunFailure(Status.SEED_NOT_LOADED, ex.getMessage(), ex);
+		} catch (RunFailure ex) {
+			throw ex;
 		} catch (Exception ex) {
 			throw new RunFailure(Status.DEPLOY_FAILED,
 					"Deploying " + config.application + " to AWS Emulator failed: " + ex.getMessage(), ex);
@@ -330,14 +410,18 @@ public class LocalRun implements AutoCloseable {
 			Path runner = FunctionProcess.writeRunner(config.work.resolve("runner"));
 			Map<String, String> environment = new LinkedHashMap<>(this.emulator.getEnvironment());
 			environment.putAll(described.getEnvironment());
-			String password = this.emulator.writeTrustStore(config.work.resolve("truststore.p12"));
+			this.emulator.writeTrustStore(config.work.resolve("truststore.p12"));
+			String password = AwsEmulator.TRUST_STORE_PASSWORD;
 			String trust = "-Djavax.net.ssl.trustStore=" + config.work.resolve("truststore.p12")
 					+ " -Djavax.net.ssl.trustStoreType=PKCS12 -Djavax.net.ssl.trustStorePassword=" + password;
 			String options = environment.get("JAVA_TOOL_OPTIONS");
 			environment.put("JAVA_TOOL_OPTIONS", ((options == null) || options.isBlank()) ? trust : options + " " + trust);
 			config.progress.accept("Starting " + config.application);
 			this.function = new FunctionProcess(described.getHandler(), config.classPath, runner, environment,
-					this::line);
+					config.debugPort, this::line);
+			if (config.debugPort > 0) {
+				config.progress.accept("A debugger attaches to " + config.application + " on port " + config.debugPort);
+			}
 			LocalFunctionUrl.Configuration url = new LocalFunctionUrl.Configuration(this.function)
 					.port(Integer.parseInt(this.address.substring(this.address.lastIndexOf(':') + 1)));
 			if (deployed.isFrontEnd() && (config.frontEnd != null)) {
@@ -358,6 +442,41 @@ public class LocalRun implements AutoCloseable {
 					config.application + " did not start: " + ex.getMessage(), ex);
 		}
 		config.progress.accept("Running " + config.application + " at " + this.address);
+	}
+
+	/**
+	 * Removes what the application deployed to the emulator before, as it is
+	 * removed from AWS, then deploys it.
+	 */
+	private Deployer.LocalResult deploy() throws Exception {
+		Configuration config = this.configuration;
+		Deployer deployer = new Deployer(new Deployer.Configuration(config.deployment, config.application,
+				this.emulator.getRegion(), access(this.emulator)).progress(config.progress)
+				.timing(java.time.Duration.ofMillis(200), java.time.Duration.ofMinutes(5)));
+		deployer.destroy();
+		return deployer.deployLocally(this.address, config.seed);
+	}
+
+	/**
+	 * Obtains the {@link AwsAccess} reaching the emulator.
+	 *
+	 * @param emulator {@link AwsEmulator}.
+	 * @return {@link AwsAccess}.
+	 */
+	public static AwsAccess access(AwsEmulator emulator) {
+		return new AwsAccess() {
+
+			@Override
+			public <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C> B configure(B builder,
+					Region region) {
+				return emulator.configure(builder);
+			}
+
+			@Override
+			public Optional<java.net.URI> getEndpoint() {
+				return Optional.of(emulator.getEndpoint());
+			}
+		};
 	}
 
 	/**
@@ -411,6 +530,16 @@ public class LocalRun implements AutoCloseable {
 	}
 
 	/**
+	 * Obtains the emulator the application runs on, such as for a test to check
+	 * what the application stored.
+	 *
+	 * @return {@link AwsEmulator}.
+	 */
+	public AwsEmulator getEmulator() {
+		return this.emulator;
+	}
+
+	/**
 	 * Obtains the {@link LocalFunctionUrl}, such as for a client to trust it.
 	 *
 	 * @return {@link LocalFunctionUrl}.
@@ -428,6 +557,10 @@ public class LocalRun implements AutoCloseable {
 		return (this.function != null) && this.function.isAlive();
 	}
 
+	/**
+	 * Stops the application, leaving the emulator running with what was
+	 * deployed, so the next run starts quickly and a test can still look.
+	 */
 	@Override
 	public void close() {
 		try {
@@ -435,8 +568,7 @@ public class LocalRun implements AutoCloseable {
 		} catch (Exception ex) {
 			// Gone with the run
 		}
-		for (AutoCloseable closing : new AutoCloseable[] { this.url, this.function, this.logGroup, this.logs,
-				this.emulator }) {
+		for (AutoCloseable closing : new AutoCloseable[] { this.url, this.function, this.logGroup, this.logs }) {
 			if (closing != null) {
 				try {
 					closing.close();

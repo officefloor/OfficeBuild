@@ -1,6 +1,7 @@
 package net.officefloor.build.maven;
 
 import java.io.File;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
@@ -58,10 +59,41 @@ public class DescribeMojo extends AbstractMojo {
 	@Parameter(defaultValue = "${project.runtimeClasspathElements}", readonly = true)
 	List<String> classpathElements;
 
+	/**
+	 * The application's components, as <code>officebuild:run</code> takes
+	 * them. Given, with the application, the build also describes what to run,
+	 * so the black box tests and an IDE run it the same way.
+	 */
+	@Parameter(property = "officebuild.components")
+	List<File> components;
+
+	/**
+	 * Name of the application.
+	 */
+	@Parameter(property = "officebuild.application")
+	String application;
+
+	/**
+	 * Directory of the project.
+	 */
+	@Parameter(defaultValue = "${project.basedir}", readonly = true)
+	File baseDirectory;
+
 	@Override
 	public void execute() throws MojoExecutionException, MojoFailureException {
 		net.officefloor.cloud.maven.DescribeMojo.describe(this.component, this.properties, this.artifactId,
 				this.outputDirectory, this.classpathElements, getLog());
+
+		// What to run, for the black box tests and an IDE
+		if ((this.components != null) && !this.components.isEmpty() && (this.application != null)) {
+			try {
+				Path written = RunMojo.description(this.components, this.application, this.classpathElements,
+						this.baseDirectory, null).write();
+				getLog().info("Described running " + this.application + " in " + written);
+			} catch (Exception ex) {
+				throw new MojoExecutionException("Failed to describe running " + this.application, ex);
+			}
+		}
 	}
 
 }
