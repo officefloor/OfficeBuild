@@ -27,13 +27,17 @@ import java.util.Properties;
  *                                <code>@officefloor/officecloud-vite</code>,
  *                                which the template must name, and
  *                                OfficeAssistant's image installs.
+ * @param playwrightVersion       Version of Playwright, which the template's
+ *                                black box tests must name, and
+ *                                OfficeAssistant's image installs the browser
+ *                                of, so a test never downloads it.
  * @param platformVersion         Version of the platform, and of this
  *                                OfficeBuild, which seeding writes in as the
  *                                application's <code>officebuild-version</code>.
  * @author Daniel Sagenschneider
  */
 public record Template(String groupId, String artifactId, String version, String dependencyPluginVersion,
-		String vitePluginVersion, String platformVersion) {
+		String vitePluginVersion, String playwrightVersion, String platformVersion) {
 
 	/**
 	 * Obtains the template, as OfficeBuild was built with.
@@ -52,9 +56,11 @@ public record Template(String groupId, String artifactId, String version, String
 		}
 		Template template = new Template(properties.getProperty("groupId"), properties.getProperty("artifactId"),
 				properties.getProperty("version"), properties.getProperty("dependencyPluginVersion"),
-				properties.getProperty("vitePluginVersion"), properties.getProperty("platformVersion"));
+				properties.getProperty("vitePluginVersion"), properties.getProperty("playwrightVersion"),
+				properties.getProperty("platformVersion"));
 		for (String value : List.of(template.groupId, template.artifactId, template.version,
-				template.dependencyPluginVersion, template.vitePluginVersion, template.platformVersion)) {
+				template.dependencyPluginVersion, template.vitePluginVersion, template.playwrightVersion,
+				template.platformVersion)) {
 			if ((value == null) || value.isBlank() || value.contains("${")) {
 				throw new IllegalStateException("OfficeBuild was built without the template's coordinates");
 			}

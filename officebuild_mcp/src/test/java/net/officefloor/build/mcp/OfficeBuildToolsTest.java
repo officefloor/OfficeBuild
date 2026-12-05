@@ -183,6 +183,67 @@ public class OfficeBuildToolsTest {
 	}
 
 	@Test
+	public void stopWhileStarting() throws Exception {
+
+		// Maven built, and holding its start until let go
+		java.util.concurrent.CountDownLatch starting = new java.util.concurrent.CountDownLatch(1);
+		java.util.concurrent.CountDownLatch letGo = new java.util.concurrent.CountDownLatch(1);
+		java.util.concurrent.atomic.AtomicBoolean stopped = new java.util.concurrent.atomic.AtomicBoolean();
+		Maven maven = new Maven() {
+
+			@Override
+			public int run(Path folder, List<String> arguments, Map<String, String> environment,
+					java.util.function.Consumer<String> output) {
+				return 0;
+			}
+
+			@Override
+			public Started start(Path folder, List<String> arguments, Map<String, String> environment,
+					java.util.function.Consumer<String> output) throws java.io.IOException {
+				starting.countDown();
+				try {
+					letGo.await(10, java.util.concurrent.TimeUnit.SECONDS);
+				} catch (InterruptedException ex) {
+					throw new java.io.IOException(ex);
+				}
+				return new Started() {
+
+					@Override
+					public boolean isAlive() {
+						return !stopped.get();
+					}
+
+					@Override
+					public void stop() {
+						stopped.set(true);
+					}
+				};
+			}
+		};
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+		java.util.concurrent.ExecutorService threads = java.util.concurrent.Executors.newCachedThreadPool();
+		try {
+			java.util.concurrent.Future<OfficeBuildTools.Outcome> running = threads
+					.submit(() -> tools.run(null, null, null, Map.of(), (message) -> {
+					}));
+			assertTrue(starting.await(10, java.util.concurrent.TimeUnit.SECONDS));
+
+			// Stopped as it starts, so it stops what was started, never leaving it running
+			java.util.concurrent.Future<OfficeBuildTools.Outcome> stopping = threads.submit(tools::stop);
+			Thread.sleep(200);
+			letGo.countDown();
+			assertEquals("stopped", stopping.get(10, java.util.concurrent.TimeUnit.SECONDS).getDetails().get("status"));
+			assertTrue(stopped.get(), "What started is stopped");
+			assertEquals("stopped",
+					running.get(10, java.util.concurrent.TimeUnit.SECONDS).getDetails().get("status"));
+			assertFalse(tools.isRunning());
+		} finally {
+			letGo.countDown();
+			threads.shutdownNow();
+		}
+	}
+
+	@Test
 	public void runGivesItsStatus() throws Exception {
 		RecordedMaven maven = new RecordedMaven().answer(0).answer(1, "[INFO] OFFICEBUILD_RUN {\"status\":"
 				+ "\"seed_not_loaded\",\"message\":\"Seed data store-orders not loaded: Seed data orders.json key"
@@ -223,13 +284,13 @@ public class OfficeBuildToolsTest {
 
 	@Test
 	public void usageWhileNotRunning() throws Exception {
-		RecordedMaven maven = new RecordedMaven().answer(1, "[INFO] OFFICEBUILD_USAGE {\"status\":\"not_running\","
-				+ "\"message\":\"The application is not running. Run it first\"}");
+		RecordedMaven maven = new RecordedMaven().answer(1, "[INFO] OFFICEBUILD_USAGE {\"status\":\"not_run\","
+				+ "\"message\":\"The application has not been run. Run it first\"}");
 		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords)
 				.usage("fields @message", null);
 		assertFalse(outcome.isSuccess());
-		assertEquals("not_running", outcome.getDetails().get("status"));
-		assertEquals("The application is not running. Run it first", outcome.getMessage());
+		assertEquals("not_run", outcome.getDetails().get("status"));
+		assertEquals("The application has not been run. Run it first", outcome.getMessage());
 	}
 
 	@TempDir

@@ -292,8 +292,11 @@ public class LocalRun implements AutoCloseable {
 	public static final String CERTIFICATE_FILE = "certificate.pem";
 
 	/**
-	 * File describing the running application, so others find it: its
+	 * File describing the last run of the application, so others find it: its
 	 * <code>address</code>, <code>logGroup</code> and <code>emulatorPort</code>.
+	 * Kept once it stops, as the emulator keeps its log group, so what the
+	 * person did can be asked while the application is stopped, such as while
+	 * it is changed.
 	 */
 	public static final String RUN_FILE = "run.json";
 
@@ -563,11 +566,6 @@ public class LocalRun implements AutoCloseable {
 	 */
 	@Override
 	public void close() {
-		try {
-			Files.deleteIfExists(this.configuration.work.resolve(RUN_FILE));
-		} catch (Exception ex) {
-			// Gone with the run
-		}
 		for (AutoCloseable closing : new AutoCloseable[] { this.url, this.function, this.logGroup, this.logs }) {
 			if (closing != null) {
 				try {

@@ -47,6 +47,8 @@
 		<template-version>1.0.0-SNAPSHOT</template-version>
 		<!-- The front end's Vite plugin, @officefloor/officecloud-vite, released with OfficeCloud -->
 		<officecloud-vite-version>${officecloud-version}</officecloud-vite-version>
+		<!-- Playwright, which the template's black box tests name, and OfficeAssistant's image installs the browser of -->
+		<playwright-version>1.65.2</playwright-version>
 		<flatten-maven-version>1.10.0</flatten-maven-version>
 	</properties>
 	<!--

@@ -167,7 +167,8 @@ public class LocalRunTest {
 			assertTrue(Files.readString(directory.resolve("work").resolve(LocalRun.CERTIFICATE_FILE))
 					.startsWith("-----BEGIN CERTIFICATE-----"));
 		}
-		assertTrue(Files.notExists(directory.resolve("work").resolve(LocalRun.RUN_FILE)), "Gone once stopped");
+		assertTrue(Files.exists(directory.resolve("work").resolve(LocalRun.RUN_FILE)),
+				"Kept once stopped, so usage can still be asked");
 
 		// What was deployed is removed, so the usage of the change and where it started is put back
 		Path started = directory.resolve("changes/change-1/0007.usage.jsonl");

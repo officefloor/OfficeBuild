@@ -146,6 +146,16 @@ public interface Maven {
 						for (ProcessHandle left : started) {
 							left.destroyForcibly();
 						}
+
+						// Ended, so what they held, such as a port, is free to run again
+						for (ProcessHandle left : started) {
+							try {
+								left.onExit().get(10, java.util.concurrent.TimeUnit.SECONDS);
+							} catch (java.util.concurrent.ExecutionException
+									| java.util.concurrent.TimeoutException ex) {
+								// Ended as far as can be waited for
+							}
+						}
 						reader.join(5000);
 					}
 				};

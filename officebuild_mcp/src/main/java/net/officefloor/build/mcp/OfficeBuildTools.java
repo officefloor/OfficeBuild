@@ -188,6 +188,13 @@ public class OfficeBuildTools {
 	private final java.util.concurrent.locks.ReentrantLock building = new java.util.concurrent.locks.ReentrantLock();
 
 	/**
+	 * Held while a run starts the application, and while stopping takes it, so
+	 * a stop either finds the application started, or the run sees the stop and
+	 * starts nothing.
+	 */
+	private final Object starting = new Object();
+
+	/**
 	 * Instantiate.
 	 *
 	 * @param folder    Folder of the application's project.
@@ -285,9 +292,6 @@ public class OfficeBuildTools {
 		if (!built.isSuccess()) {
 			return status(built.failure("Building " + project.getApplication() + " failed"), "build_failed");
 		}
-		if (this.runs.get() != number) {
-			return stopped();
-		}
 
 		// Run, until its status
 		List<String> arguments = new ArrayList<>(List.of("-B", "-pl", project.getModule(), PLUGIN + ":run"));
@@ -303,28 +307,34 @@ public class OfficeBuildTools {
 		arguments.addAll(properties(properties));
 		java.util.concurrent.CompletableFuture<Map<String, Object>> status = new java.util.concurrent.CompletableFuture<>();
 		List<String> errors = java.util.Collections.synchronizedList(new ArrayList<>());
-		Maven.Started started = this.maven.start(project.getFolder(), arguments, Map.of(), (line) -> {
-			int index = line.indexOf(RUN_STATUS);
-			if (index >= 0) {
-				try {
-					@SuppressWarnings("unchecked")
-					Map<String, Object> read = mapper.readValue(line.substring(index + RUN_STATUS.length()),
-							Map.class);
-					status.complete(read);
-				} catch (Exception ex) {
-					// Not a status
-				}
-			} else if (line.startsWith("[ERROR]") && (errors.size() < MOST_ERROR_LINES)) {
-				errors.add(line.substring("[ERROR]".length()).trim());
-			} else if (line.startsWith("[INFO] ") && !status.isDone()) {
-				String message = line.substring("[INFO] ".length());
-				if (!message.isBlank() && ROUTINE.stream().noneMatch(message::startsWith)
-						&& !SUMMARY.matcher(message).matches() && !message.startsWith("[")) {
-					progress.accept(message);
-				}
+		Maven.Started started;
+		synchronized (this.starting) {
+			if (this.runs.get() != number) {
+				return stopped();
 			}
-		});
-		this.running.set(started);
+			started = this.maven.start(project.getFolder(), arguments, Map.of(), (line) -> {
+				int index = line.indexOf(RUN_STATUS);
+				if (index >= 0) {
+					try {
+						@SuppressWarnings("unchecked")
+						Map<String, Object> read = mapper.readValue(line.substring(index + RUN_STATUS.length()),
+								Map.class);
+						status.complete(read);
+					} catch (Exception ex) {
+						// Not a status
+					}
+				} else if (line.startsWith("[ERROR]") && (errors.size() < MOST_ERROR_LINES)) {
+					errors.add(line.substring("[ERROR]".length()).trim());
+				} else if (line.startsWith("[INFO] ") && !status.isDone()) {
+					String message = line.substring("[INFO] ".length());
+					if (!message.isBlank() && ROUTINE.stream().noneMatch(message::startsWith)
+							&& !SUMMARY.matcher(message).matches() && !message.startsWith("[")) {
+						progress.accept(message);
+					}
+				}
+			});
+			this.running.set(started);
+		}
 		Map<String, Object> result = null;
 		long end = System.currentTimeMillis() + RUN_TIMEOUT.toMillis();
 		while ((result == null) && (System.currentTimeMillis() < end)) {
@@ -352,6 +362,9 @@ public class OfficeBuildTools {
 		if (!"running".equals(details.get(STATUS))) {
 			this.running.compareAndSet(started, null);
 			started.stop();
+			if (this.runs.get() != number) {
+				return stopped(); // ended by being stopped, not by failing
+			}
 			return new Outcome(false, String.valueOf(details.get("message")), details);
 		}
 		return new Outcome(true, project.getApplication() + " is running at " + details.get("address"), details);
@@ -364,8 +377,11 @@ public class OfficeBuildTools {
 	 * @throws InterruptedException If interrupted waiting.
 	 */
 	public Outcome stop() throws InterruptedException {
-		this.runs.incrementAndGet(); // a run still starting stops once built
-		Maven.Started stopping = this.running.getAndSet(null);
+		Maven.Started stopping;
+		synchronized (this.starting) {
+			this.runs.incrementAndGet(); // a run still starting stops once built
+			stopping = this.running.getAndSet(null);
+		}
 		if (stopping == null) {
 			return new Outcome(true, "The application was not running", Map.of(STATUS, "stopped"));
 		}
@@ -391,7 +407,7 @@ public class OfficeBuildTools {
 	}
 
 	/**
-	 * Asks what the person did in the application running locally, with a Logs
+	 * Asks what the person did in the application last run locally, with a Logs
 	 * Insights query of its log group. Each usage line has <code>usage</code>,
 	 * <code>visit</code> and <code>path</code>, and those kept while trying a
 	 * change name its <code>change</code> and <code>prompt</code>.

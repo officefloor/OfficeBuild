@@ -24,13 +24,13 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * <p>
- * Asks what was done in the application running locally, with a Logs Insights
+ * Asks what was done in the application last run locally, with a Logs Insights
  * query of its log group in AWS Emulator, as <code>officebuild:run</code>
  * started it.
  * <p>
  * The answer is written as one line, <code>OFFICEBUILD_USAGE</code> followed by
  * its JSON: <code>answered</code> with its <code>rows</code>, or a failure,
- * <code>not_running</code> or <code>query_failed</code>, with its
+ * <code>not_run</code> or <code>query_failed</code>, with its
  * <code>message</code>.
  *
  * @author Daniel Sagenschneider
@@ -69,7 +69,7 @@ public class UsageMojo extends AbstractMojo {
 		Path running = this.baseDirectory.toPath().resolve("target").resolve("officebuild").resolve("run")
 				.resolve(LocalRun.RUN_FILE);
 		if (!Files.isRegularFile(running)) {
-			this.fail("not_running", "The application is not running. Run it first");
+			this.fail("not_run", "The application has not been run. Run it first");
 		}
 		JsonNode run;
 		AwsEmulator emulator;
@@ -78,7 +78,7 @@ public class UsageMojo extends AbstractMojo {
 			emulator = AwsEmulator.connect(run.path("emulatorPort").asInt(LocalRun.RUN_EMULATOR_PORT),
 					Duration.ofSeconds(5));
 		} catch (Exception ex) {
-			this.fail("not_running", "The application is not running. Run it first");
+			this.fail("not_run", "The application has not been run. Run it first");
 			return;
 		}
 		String logGroup = run.path("logGroup").asString(null);

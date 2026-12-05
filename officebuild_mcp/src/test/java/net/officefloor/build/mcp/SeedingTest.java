@@ -21,7 +21,7 @@ import org.junit.jupiter.api.io.TempDir;
 public class SeedingTest {
 
 	private static final Template TEMPLATE = new Template("net.officefloor.build", "template", "1.2.3", "3.8.1",
-			"2.0.0", "1.2.3");
+			"2.0.0", "1.65.2", "1.2.3");
 
 	/**
 	 * Where Maven was run.

@@ -364,7 +364,7 @@ public class OfficeBuildMcp {
 						"{\"type\":\"object\",\"properties\":{}}",
 						(arguments, asker, progress, exchange) -> tools.stop()),
 				tool(json, "usage", "What the person did",
-						"Asks what the person did in the application running locally, with a CloudWatch Logs Insights query"
+						"Asks what the person did in the application last run locally, even once stopped, with a CloudWatch Logs Insights query"
 								+ " of its log group. Each usage line has usage, being page, action, timing or error, the visit,"
 								+ " and the path. An action has its target, a timing its name and ms, and an error its message."
 								+ " Lines kept while trying a change name its change and prompt. Start a query of usage with"
