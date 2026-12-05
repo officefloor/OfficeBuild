@@ -185,14 +185,21 @@ As built: the template is `net.officefloor.build:template:<version>:zip`, its ve
 Locally, `mvn -f release/pom.xml install` in OfficeTemplate puts the zip in `~/.m2`, which local development mounts.
 
 The template is released on its own, whenever it changes, as one zip on Maven Central holding the application without `target`, `node_modules` or `dist`.
-OfficeTemplate's `release/pom.xml` makes the zip, from every file Git tracks apart from `release/` and `.github/`, which are only for the template, so a seeded application never carries them. `release/check.sh` checks this. Its release job, `.github/workflows/release.yml`, run by hand, releases it as OfficeFloor's does. Like every release, it first runs once everything is proven locally: see Building it in OfficeAssistant's `docs/lifecycle.md`.
+OfficeTemplate's `release/pom.xml` makes the zip, from every file Git tracks apart from `release/`, `.github/`, `build-local.sh` and `test-local.sh`, which are only for the template, so a seeded application never carries them. `release/check.sh` checks this. Its release job, `.github/workflows/release.yml`, run by hand, releases it as OfficeFloor's does. Like every release, it first runs once everything is proven locally: see Building it in OfficeAssistant's `docs/lifecycle.md`.
 Its CI tests it against the current platform, so it is always a working application.
 The platform BOM names its version, so the template never names the version of the OfficeBuild that seeds it. That breaks what would otherwise be a loop.
-Seeding sets what belongs to the person and to the image:
+Seeding is `Seeding` in `officebuild_mcp`, so any developer can use it, not only OfficeAssistant. It sets what belongs to the person and to the image:
 
 * The platform version, `officebuild-version`, to OfficeAssistant's own OfficeBuild's.
-* The version of `@officefloor/officecloud-vite`, the front end's plugin, to the platform's.
-* The application's name, `<application>`, from the requirements summary, in lower case with hyphens, unique among the person's applications.
+* The application's name, `<application>`, in lower case with hyphens, up to 40 long, as the deployer accepts it, unique among the person's applications. OfficeAssistant seeds the first as `my-application`, and renames it from the requirements summary.
+
+It unpacks the template with Maven in a folder of its own, as Maven leaves a folder where it runs, into a hidden folder beside the application, then moves it into place, so a half seeded application is never seen. Renaming changes the folder and `<application>`, and only before the first release, as the name names what is deployed.
+Each answers a fixed status, never words: `SEEDED`, `RENAMED`, `NAME_NOT_VALID`, `ALREADY_EXISTS`, `NOT_FOUND`, `UNPACK_FAILED`, `PLUGIN_NOT_MATCHING` or `FAILED`.
+
+The version of `@officefloor/officecloud-vite`, the front end's plugin, is never written in.
+A front end builds with its lock file frozen, so it installs only what was locked, and the lock file holds the plugin with its integrity.
+So the template must already name the platform's plugin. Seeding refuses one that does not, with `PLUGIN_NOT_MATCHING`.
+`PlatformTemplateTest` seeds the real template the platform names, from the local Maven repository or Maven Central, and checks both its `package.json` and its lock file name the platform's plugin. So a platform naming a template that disagrees is never released: the template is released again first. This is why the template is released before OfficeBuild.
 
 The AWS Region is set at the first release, when the AI suggests the one nearest the person's customers and the person confirms it.
 
