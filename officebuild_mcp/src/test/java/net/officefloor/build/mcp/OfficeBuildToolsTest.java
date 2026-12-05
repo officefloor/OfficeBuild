@@ -120,6 +120,69 @@ public class OfficeBuildToolsTest {
 	}
 
 	@Test
+	public void stopWhileBuilding() throws Exception {
+
+		// Maven holding its build until let go, counting builds at once
+		java.util.concurrent.CountDownLatch building = new java.util.concurrent.CountDownLatch(1);
+		java.util.concurrent.CountDownLatch letGo = new java.util.concurrent.CountDownLatch(1);
+		java.util.concurrent.atomic.AtomicInteger atOnce = new java.util.concurrent.atomic.AtomicInteger();
+		java.util.concurrent.atomic.AtomicInteger most = new java.util.concurrent.atomic.AtomicInteger();
+		List<List<String>> started = java.util.Collections.synchronizedList(new ArrayList<>());
+		Maven maven = new Maven() {
+
+			@Override
+			public int run(Path folder, List<String> arguments, Map<String, String> environment,
+					java.util.function.Consumer<String> output) throws InterruptedException {
+				most.accumulateAndGet(atOnce.incrementAndGet(), Math::max);
+				try {
+					building.countDown();
+					letGo.await();
+					return 0;
+				} finally {
+					atOnce.decrementAndGet();
+				}
+			}
+
+			@Override
+			public Started start(Path folder, List<String> arguments, Map<String, String> environment,
+					java.util.function.Consumer<String> output) {
+				started.add(arguments);
+				throw new IllegalStateException("Not started once stopped");
+			}
+		};
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+		java.util.concurrent.ExecutorService threads = java.util.concurrent.Executors.newCachedThreadPool();
+		try {
+			java.util.concurrent.Future<OfficeBuildTools.Outcome> running = threads
+					.submit(() -> tools.run(null, null, null, Map.of(), (message) -> {
+					}));
+			assertTrue(building.await(10, java.util.concurrent.TimeUnit.SECONDS));
+
+			// The AI builds meanwhile, waiting for the run's build
+			java.util.concurrent.Future<OfficeBuildTools.Outcome> build = threads
+					.submit(() -> tools.build(false, Map.of(), (message) -> {
+					}));
+
+			// Stopping answers at once, without waiting for the build
+			long start = System.currentTimeMillis();
+			assertEquals("stopped", tools.stop().getDetails().get("status"));
+			assertTrue((System.currentTimeMillis() - start) < 2000, "Answered at once");
+
+			// Once built, it does not start
+			letGo.countDown();
+			OfficeBuildTools.Outcome outcome = running.get(10, java.util.concurrent.TimeUnit.SECONDS);
+			assertFalse(outcome.isSuccess());
+			assertEquals("stopped", outcome.getDetails().get("status"));
+			assertTrue(build.get(10, java.util.concurrent.TimeUnit.SECONDS).isSuccess());
+			assertEquals(List.of(), started, "Not started");
+			assertEquals(1, most.get(), "Never two builds at once");
+		} finally {
+			letGo.countDown();
+			threads.shutdownNow();
+		}
+	}
+
+	@Test
 	public void runGivesItsStatus() throws Exception {
 		RecordedMaven maven = new RecordedMaven().answer(0).answer(1, "[INFO] OFFICEBUILD_RUN {\"status\":"
 				+ "\"seed_not_loaded\",\"message\":\"Seed data store-orders not loaded: Seed data orders.json key"

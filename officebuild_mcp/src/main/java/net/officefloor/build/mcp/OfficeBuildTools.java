@@ -173,7 +173,19 @@ public class OfficeBuildTools {
 	/**
 	 * The application running locally, or <code>null</code>.
 	 */
-	private Maven.Started running = null;
+	private final java.util.concurrent.atomic.AtomicReference<Maven.Started> running = new java.util.concurrent.atomic.AtomicReference<>();
+
+	/**
+	 * Number of the latest run. Stopping moves it on, so a run still starting
+	 * sees it was stopped.
+	 */
+	private final java.util.concurrent.atomic.AtomicLong runs = new java.util.concurrent.atomic.AtomicLong();
+
+	/**
+	 * Held while building, so two builds of the application never overlap, such
+	 * as a run's and the AI's.
+	 */
+	private final java.util.concurrent.locks.ReentrantLock building = new java.util.concurrent.locks.ReentrantLock();
 
 	/**
 	 * Instantiate.
@@ -256,9 +268,10 @@ public class OfficeBuildTools {
 	 * @return {@link Outcome}.
 	 * @throws Exception If fails to run Maven.
 	 */
-	public synchronized Outcome run(String change, String prompt, String startedFrom, Map<String, String> properties,
+	public Outcome run(String change, String prompt, String startedFrom, Map<String, String> properties,
 			Consumer<String> progress) throws Exception {
 		this.stop();
+		long number = this.runs.get();
 		Project project = Project.find(this.folder);
 
 		// Built first, as what runs is what was built
@@ -271,6 +284,9 @@ public class OfficeBuildTools {
 		Run built = this.run(project, build, Map.of(), progress);
 		if (!built.isSuccess()) {
 			return status(built.failure("Building " + project.getApplication() + " failed"), "build_failed");
+		}
+		if (this.runs.get() != number) {
+			return stopped();
 		}
 
 		// Run, until its status
@@ -308,10 +324,15 @@ public class OfficeBuildTools {
 				}
 			}
 		});
-		this.running = started;
+		this.running.set(started);
 		Map<String, Object> result = null;
 		long end = System.currentTimeMillis() + RUN_TIMEOUT.toMillis();
 		while ((result == null) && (System.currentTimeMillis() < end)) {
+			if (this.runs.get() != number) {
+				this.running.compareAndSet(started, null);
+				started.stop();
+				return stopped();
+			}
 			try {
 				result = status.get(500, java.util.concurrent.TimeUnit.MILLISECONDS);
 			} catch (java.util.concurrent.TimeoutException ex) {
@@ -329,7 +350,8 @@ public class OfficeBuildTools {
 		}
 		Map<String, Object> details = new LinkedHashMap<>(result);
 		if (!"running".equals(details.get(STATUS))) {
-			this.stop();
+			this.running.compareAndSet(started, null);
+			started.stop();
 			return new Outcome(false, String.valueOf(details.get("message")), details);
 		}
 		return new Outcome(true, project.getApplication() + " is running at " + details.get("address"), details);
@@ -341,9 +363,9 @@ public class OfficeBuildTools {
 	 * @return {@link Outcome}.
 	 * @throws InterruptedException If interrupted waiting.
 	 */
-	public synchronized Outcome stop() throws InterruptedException {
-		Maven.Started stopping = this.running;
-		this.running = null;
+	public Outcome stop() throws InterruptedException {
+		this.runs.incrementAndGet(); // a run still starting stops once built
+		Maven.Started stopping = this.running.getAndSet(null);
 		if (stopping == null) {
 			return new Outcome(true, "The application was not running", Map.of(STATUS, "stopped"));
 		}
@@ -356,8 +378,16 @@ public class OfficeBuildTools {
 	 *
 	 * @return <code>true</code> if running.
 	 */
-	public synchronized boolean isRunning() {
-		return (this.running != null) && this.running.isAlive();
+	public boolean isRunning() {
+		Maven.Started current = this.running.get();
+		return (current != null) && current.isAlive();
+	}
+
+	/**
+	 * Outcome of a run stopped before it started.
+	 */
+	private static Outcome stopped() {
+		return new Outcome(false, "Stopped before it started", Map.of(STATUS, "stopped"));
 	}
 
 	/**
@@ -456,6 +486,19 @@ public class OfficeBuildTools {
 	 * @return {@link Outcome} of the failure, or <code>null</code> if all worked.
 	 */
 	private Outcome components(List<String> steps, io.modelcontextprotocol.server.McpSyncServerExchange exchange,
+			Consumer<String> progress, List<String> built) {
+		this.building.lock();
+		try {
+			return this.componentsBuilt(steps, exchange, progress, built);
+		} finally {
+			this.building.unlock();
+		}
+	}
+
+	/**
+	 * Has each component's MCP server take the steps, once building is held.
+	 */
+	private Outcome componentsBuilt(List<String> steps, io.modelcontextprotocol.server.McpSyncServerExchange exchange,
 			Consumer<String> progress, List<String> built) {
 		if (!this.problems.isEmpty()) {
 			return new Outcome(false, String.join("\n", this.problems), Map.of("problems", this.problems));
@@ -702,16 +745,22 @@ public class OfficeBuildTools {
 	private Run run(Project project, List<String> arguments, Map<String, String> environment,
 			Consumer<String> progress) throws Exception {
 		List<String> lines = new ArrayList<>();
-		int exit = this.maven.run(project.getFolder(), arguments, environment, (line) -> {
-			lines.add(line);
-			if (line.startsWith("[INFO] ")) {
-				String message = line.substring("[INFO] ".length());
-				if (!message.isBlank() && ROUTINE.stream().noneMatch(message::startsWith)
-						&& !SUMMARY.matcher(message).matches()) {
-					progress.accept(message);
+		int exit;
+		this.building.lock();
+		try {
+			exit = this.maven.run(project.getFolder(), arguments, environment, (line) -> {
+				lines.add(line);
+				if (line.startsWith("[INFO] ")) {
+					String message = line.substring("[INFO] ".length());
+					if (!message.isBlank() && ROUTINE.stream().noneMatch(message::startsWith)
+							&& !SUMMARY.matcher(message).matches()) {
+						progress.accept(message);
+					}
 				}
-			}
-		});
+			});
+		} finally {
+			this.building.unlock();
+		}
 		return new Run(exit, lines);
 	}
 

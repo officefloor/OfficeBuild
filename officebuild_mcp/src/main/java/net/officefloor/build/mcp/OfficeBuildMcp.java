@@ -349,7 +349,8 @@ public class OfficeBuildMcp {
 								+ " removes what the application deployed to it before, deploys what it uses, loads its seed data, puts back the usage kept of the change, then starts it."
 								+ " Stops it first if running. Gives a fixed status: running with its address, or build_failed,"
 								+ " emulator_not_started, deploy_failed, seed_not_loaded, usage_not_restored or"
-								+ " application_not_started, with a message saying what is wrong. On seed_not_loaded,"
+								+ " application_not_started, with a message saying what is wrong, or stopped when stopped"
+								+ " before it started. On seed_not_loaded,"
 								+ " correct the seed data the message names, then run again.",
 						"{\"type\":\"object\",\"properties\":{"
 								+ "\"change\":{\"type\":\"string\",\"description\":\"Change being worked on, a folder of changes, whose usage is put back\"},"

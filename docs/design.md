@@ -246,7 +246,7 @@ Each status is one line, `OFFICEBUILD_RUN` and its JSON: `running` with the `add
 
 The goal `officebuild:usage` asks the running application's log group a Logs Insights query, `-Dofficebuild.query`, over `-Dofficebuild.days`, 30 by default. Its answer is one line, `OFFICEBUILD_USAGE` and its JSON: `answered` with its `rows`, or `not_running` or `query_failed`. Once live, it is to ask AWS.
 
-The MCP server's tools `run`, `stop` and `usage` use them. `run` builds first, then starts `officebuild:run`, keeping it running, and answers once it gives its status, with `build_failed` if the build fails. Running again stops it first, and the server stops it when it stops itself.
+The MCP server's tools `run`, `stop` and `usage` use them. `run` builds first, then starts `officebuild:run`, keeping it running, and answers once it gives its status, with `build_failed` if the build fails. Running again stops it first, and the server stops it when it stops itself. `stop` answers at once, even while a run is still building: that run then answers `stopped` and starts nothing. So OfficeAssistant can stop the application the moment the person sends a prompt. Builds never overlap, so a run's build and the AI's own wait for each other.
 
 Not yet: only one function runs locally; storage's addresses for the browser, served through `LocalFunctionUrl`'s `/.local/s3/`; and asking AWS once live.
 
