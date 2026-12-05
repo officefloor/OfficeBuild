@@ -106,6 +106,13 @@ public class OfficeBuildMcp {
 			problems.add("Reading " + Components.SETTINGS_FILE + " failed: " + ex.getMessage());
 		}
 		OfficeBuildTools tools = new OfficeBuildTools(folder, Maven.installed(), passwords, components, problems);
+		Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+			try {
+				tools.stop(); // the application running locally stops with this server
+			} catch (InterruptedException ex) {
+				// Stopping anyway
+			}
+		}));
 		if (httpPort != null) {
 			HttpMcpServer server = startHttp(tools, components, httpPort.intValue());
 			Runtime.getRuntime().addShutdownHook(new Thread(() -> {
@@ -337,6 +344,36 @@ public class OfficeBuildMcp {
 								+ properties + "}}",
 						(arguments, asker, progress, exchange) -> tools.build(Boolean.TRUE.equals(arguments.get("tests")),
 								strings(arguments.get("properties")), progress)),
+				tool(json, "run", "Run the application locally",
+						"Runs the application locally, as on AWS, until stopped: builds it, starts AWS Emulator afresh, deploys"
+								+ " what it uses, loads its seed data, puts back the usage kept of the change, then starts it."
+								+ " Stops it first if running. Gives a fixed status: running with its address, or build_failed,"
+								+ " emulator_not_started, deploy_failed, seed_not_loaded, usage_not_restored or"
+								+ " application_not_started, with a message saying what is wrong. On seed_not_loaded,"
+								+ " correct the seed data the message names, then run again.",
+						"{\"type\":\"object\",\"properties\":{"
+								+ "\"change\":{\"type\":\"string\",\"description\":\"Change being worked on, a folder of changes, whose usage is put back\"},"
+								+ "\"prompt\":{\"type\":\"string\",\"description\":\"Prompt whose change is tried, as <change>/<prompt>, keeping what the person does in its usage file\"},"
+								+ "\"startedFrom\":{\"type\":\"string\",\"description\":\"Prompt the change started from, as <change>/<prompt>, whose usage is also put back\"},"
+								+ properties + "}}",
+						(arguments, asker, progress, exchange) -> tools.run(string(arguments.get("change")),
+								string(arguments.get("prompt")), string(arguments.get("startedFrom")),
+								strings(arguments.get("properties")), progress)),
+				tool(json, "stop", "Stop the application", "Stops the application running locally.",
+						"{\"type\":\"object\",\"properties\":{}}",
+						(arguments, asker, progress, exchange) -> tools.stop()),
+				tool(json, "usage", "What the person did",
+						"Asks what the person did in the application running locally, with a CloudWatch Logs Insights query"
+								+ " of its log group. Each usage line has usage, being page, action, timing or error, the visit,"
+								+ " and the path. An action has its target, a timing its name and ms, and an error its message."
+								+ " Lines kept while trying a change name its change and prompt. Start a query of usage with"
+								+ " filter ispresent(usage), such as: filter ispresent(usage) | stats count(*) by usage, prompt",
+						"{\"type\":\"object\",\"required\":[\"query\"],\"properties\":{"
+								+ "\"query\":{\"type\":\"string\",\"description\":\"Logs Insights query\"},"
+								+ "\"days\":{\"type\":\"integer\",\"description\":\"How many days back to look. All 30 kept when not given\"}}}",
+						(arguments, asker, progress, exchange) -> tools.usage(string(arguments.get("query")),
+								(arguments.get("days") instanceof Number) ? ((Number) arguments.get("days")).intValue()
+										: null)),
 				tool(json, "deploy", "Deploy to AWS",
 						"Deploys the application to AWS, building it first, and gives its address. With an administrator, also"
 								+ " makes the application's first administrator while it has none: the person types its password"

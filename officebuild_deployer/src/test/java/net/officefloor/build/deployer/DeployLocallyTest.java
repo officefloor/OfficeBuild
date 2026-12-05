@@ -1,0 +1,212 @@
+package net.officefloor.build.deployer;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.net.URI;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+
+import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.io.TempDir;
+
+import net.officefloor.cloud.awsemulator.AwsEmulatorExtension;
+import net.officefloor.cloud.awsemulator.UsesAwsEmulatorTest;
+import net.officefloor.cloud.cloudformation.AfterDeploymentContext;
+import net.officefloor.cloud.cloudformation.ApplicationAssembly;
+import net.officefloor.cloud.cloudformation.CloudFormationTemplate;
+import net.officefloor.cloud.cloudformation.FrontDoor;
+import net.officefloor.cloud.cloudformation.SeedType;
+import software.amazon.awssdk.awscore.client.builder.AwsClientBuilder;
+import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+
+/**
+ * Tests the {@link Deployer} deploying to AWS Emulator to run the application
+ * locally: only what the function uses, then the seed data.
+ *
+ * @author Daniel Sagenschneider
+ */
+public class DeployLocallyTest {
+
+	private static final String APPLICATION = "local-test";
+
+	private static final String ORIGIN = "https://localhost:8443";
+
+	@RegisterExtension
+	@Order(1)
+	static final AwsEmulatorExtension emulator = new AwsEmulatorExtension();
+
+	/**
+	 * What the seed saw.
+	 */
+	static final Map<String, String> seen = new ConcurrentHashMap<>();
+
+	/**
+	 * Seed recording where it loads from and the table it loads into.
+	 */
+	public static class RecordSeed implements SeedType {
+
+		@Override
+		public String getType() {
+			return "local-test";
+		}
+
+		@Override
+		public void load(Map<String, Object> settings, Path seed, AfterDeploymentContext context) {
+			seen.put("seed", seed.toString());
+			seen.put("table", context.getSetting((String) settings.get("Setting")));
+		}
+	}
+
+	/**
+	 * The application as assembled: a function with its log group, URL and
+	 * distribution, a table it uses, and a stack in <code>us-east-1</code>.
+	 */
+	private static CloudFormationTemplate application() {
+		CloudFormationTemplate main = new CloudFormationTemplate();
+
+		// Stack in us-east-1, all hosting
+		CloudFormationTemplate first = main.stack("EdgeFirst", CloudFormationTemplate.US_EAST_1);
+		first.addResource("Acl", "AWS::SNS::Topic", Map.of()).notRunLocally();
+		first.output("AclArn", CloudFormationTemplate.ref("Acl"));
+		Object acl = main.input("EdgeFirst", "AclArn");
+
+		// What the function uses
+		main.addResource("LogGroupApp", "AWS::Logs::LogGroup",
+				Map.of("LogGroupName", CloudFormationTemplate.sub("/aws/lambda/${AWS::StackName}-app")));
+		main.addResource("Table", "AWS::DynamoDB::Table",
+				Map.of("BillingMode", "PAY_PER_REQUEST", "AttributeDefinitions",
+						List.of(Map.of("AttributeName", "pk", "AttributeType", "S")), "KeySchema",
+						List.of(Map.of("AttributeName", "pk", "KeyType", "HASH"))));
+		main.setting("officecloud.test.table", CloudFormationTemplate.ref("Table"));
+		main.seed("local-test", "local-test", Map.of("Setting", "officecloud.test.table"));
+
+		// The hosting
+		main.parameter("CodeBucket", "Bucket of the code");
+		main.parameter(FrontDoor.ORIGIN_PARAMETER, "Address", FrontDoor.UNKNOWN_ORIGIN);
+		Map<String, Object> variables = new LinkedHashMap<>();
+		variables.put("FIXED", "fixed-value");
+		variables.put("TABLE", CloudFormationTemplate.ref("Table"));
+		variables.put("OFFICECLOUD_ORIGIN", CloudFormationTemplate.ref(FrontDoor.ORIGIN_PARAMETER));
+		main.addResource("FunctionApp", "AWS::Lambda::Function",
+				Map.of("Handler", "app.Handler::handleRequest", "Code",
+						Map.of("S3Bucket", CloudFormationTemplate.ref("CodeBucket")), "LoggingConfig",
+						Map.of("LogGroup", CloudFormationTemplate.ref("LogGroupApp")), "Environment",
+						Map.of("Variables", variables)))
+				.dependsOn("LogGroupApp").notRunLocally();
+		main.addResource("UrlApp", "AWS::Lambda::Url",
+				Map.of("TargetFunctionArn", CloudFormationTemplate.getAtt("FunctionApp", "Arn"))).notRunLocally();
+		main.addResource("FilesBucketWeb", "AWS::S3::Bucket", Map.of()).notRunLocally();
+		main.addResource("Distribution", "AWS::CloudFront::Distribution", Map.of("DistributionConfig", Map.of(
+				"WebACLId", acl, "Origins",
+				List.of(Map.of("Id", "FrontEndWeb", "S3OriginConfig", Map.of(), "DomainName",
+						CloudFormationTemplate.getAtt("FilesBucketWeb", "RegionalDomainName")),
+						Map.of("Id", "LambdaApp", "CustomOriginConfig", Map.of(), "DomainName",
+								CloudFormationTemplate.getAtt("UrlApp", "FunctionUrl"))),
+				"DefaultCacheBehavior", Map.of("TargetOriginId", "FrontEndWeb"), "CacheBehaviors",
+				List.of(Map.of("PathPattern", "/auth/*", "TargetOriginId", "LambdaApp"),
+						Map.of("PathPattern", "/api/*", "TargetOriginId", "LambdaApp")))))
+				.notRunLocally();
+		main.output(FrontDoor.ADDRESS_OUTPUT, CloudFormationTemplate.getAtt("Distribution", "DomainName"));
+		return main;
+	}
+
+	private static Deployer deployer(Path directory, CloudFormationTemplate application, List<String> progress)
+			throws Exception {
+		Path deployment = directory.resolve("deployment");
+		ApplicationAssembly.write(application, List.of("app"), deployment);
+		return new Deployer(new Deployer.Configuration(deployment, APPLICATION, Region.US_EAST_1, new AwsAccess() {
+
+			@Override
+			public <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C> B configure(B builder,
+					Region region) {
+				return emulator.configure(builder);
+			}
+
+			@Override
+			public Optional<URI> getEndpoint() {
+				return Optional.of(emulator.getEndpoint());
+			}
+		}).progress(progress::add).timing(Duration.ofMillis(100), Duration.ofMinutes(2)));
+	}
+
+	@UsesAwsEmulatorTest
+	public void deploysOnlyWhatTheFunctionUses(@TempDir Path directory) throws Exception {
+		List<String> progress = new ArrayList<>();
+		Path seed = directory.resolve("seed");
+		Deployer.LocalResult result = deployer(directory, application(), progress).deployLocally(ORIGIN, seed);
+
+		// The function, given what the stack gives it on Lambda
+		Deployer.LocalResult.Function function = result.getFunction();
+		assertEquals("app.Handler::handleRequest", function.getHandler());
+		assertEquals("fixed-value", function.getEnvironment().get("FIXED"));
+		assertEquals(ORIGIN, function.getEnvironment().get("OFFICECLOUD_ORIGIN"));
+		assertEquals("/aws/lambda/local-test-app", function.getLogGroup());
+		assertTrue(result.isFrontEnd());
+		assertEquals(List.of("/auth/", "/api/"), result.getFunctionPaths());
+
+		// Only what the function uses, and none of us-east-1
+		try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
+			List<String> types = new ArrayList<>();
+			cloudFormation.listStackResources((request) -> request.stackName(APPLICATION)).stackResourceSummaries()
+					.forEach((resource) -> types.add(resource.resourceType()));
+			assertEquals(List.of("AWS::Logs::LogGroup", "AWS::DynamoDB::Table"), types);
+			assertFalse(cloudFormation.listStacks().stackSummaries().stream()
+					.anyMatch((stack) -> stack.stackName().equals(Deployer.stackName(APPLICATION, "EdgeFirst"))), "Hosting stack left out");
+		}
+		String table = function.getEnvironment().get("TABLE");
+		assertTrue(table.startsWith(APPLICATION), table);
+
+		// Seed data loaded into what was deployed
+		assertEquals(seed.toString(), seen.get("seed"));
+		assertEquals(table, seen.get("table"));
+		assertTrue(progress.contains("Leaving out EdgeFirst, as it is all hosting"), progress.toString());
+	}
+
+	@UsesAwsEmulatorTest
+	public void refusesWhatNeedsTheHosting(@TempDir Path directory) throws Exception {
+		CloudFormationTemplate application = application();
+		application.addResource("Alarm", "AWS::SNS::Topic",
+				Map.of("TopicName", CloudFormationTemplate.getAtt("FunctionApp", "Arn")));
+		IllegalStateException failure = assertThrows(IllegalStateException.class,
+				() -> deployer(directory, application, new ArrayList<>()).deployLocally(ORIGIN, directory));
+		assertEquals("In stack Main, Alarm needs FunctionApp, which is left out when run locally",
+				failure.getMessage());
+	}
+
+	@Test
+	public void onlyToTheEmulator(@TempDir Path directory) throws Exception {
+		Path deployment = directory.resolve("deployment");
+		ApplicationAssembly.write(application(), List.of("app"), deployment);
+		Deployer deployer = new Deployer(new Deployer.Configuration(deployment, APPLICATION, Region.US_EAST_1,
+				AwsAccess.aws(software.amazon.awssdk.auth.credentials.AnonymousCredentialsProvider.create())));
+		IllegalStateException failure = assertThrows(IllegalStateException.class,
+				() -> deployer.deployLocally(ORIGIN, directory));
+		assertEquals("Running locally deploys only to AWS Emulator", failure.getMessage());
+	}
+
+	@Test
+	public void stackWithoutHosting() {
+		LocalStack local = new LocalStack("Main",
+				"{\"Resources\":{\"Topic\":{\"Type\":\"AWS::SNS::Topic\"}},\"Outputs\":{}}", List.of());
+		assertTrue(local.functions.isEmpty());
+		assertFalse(local.isFrontEnd);
+		assertTrue(local.templateBody.contains("Topic"), "Kept whole");
+		assertNull(new LocalStack("EdgeFirst", "{\"Resources\":{\"Topic\":{\"Type\":\"AWS::SNS::Topic\"}}}",
+				List.of("Topic")).templateBody, "All hosting, so not deployed");
+	}
+
+}

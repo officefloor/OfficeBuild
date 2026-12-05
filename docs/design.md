@@ -217,6 +217,28 @@ It holds only the bare basics. Every other component, such as sign in or a datab
 Front end packages are installed and run with pnpm, never npm.
 See OfficeAssistant's [life of an application](https://github.com/officefloor/OfficeAssistant/blob/main/docs/lifecycle.md) for how it is used.
 
+### Running locally
+
+An application runs locally as it does on AWS, on AWS Emulator, so what the person tries is what goes live.
+The goal `officebuild:run`, run in the back end's project once built, runs it until stopped, in fixed steps:
+
+1. Starts AWS Emulator afresh, as it keeps everything in memory, so each run starts the same way. It runs the installed emulator, as in OfficeAssistant's image, otherwise the emulator in Docker, as OfficeCloud's tests do. Either way only on loopback, with telemetry off. `-Dofficebuild.emulator` chooses `installed` or `docker`.
+2. Runs the key command, then deploys only what the function uses, through the deployer's `deployLocally`. Each part marks the resources it describes that are left out locally, the hosting, as OfficeCloud's definition holds them, so OfficeBuild holds no list of its own. A stack that is all hosting, such as those of `us-east-1`, is left out. What the hosting gives the function, its environment and its log group, becomes outputs of the local stack. Something kept needing what is left out fails, naming both. Then the work after deployment runs, with no answers.
+3. Loads the seed data from `seed`, each part through its own `SeedType`.
+4. Puts back the usage kept in `changes`, so the AI sees everything tried during the change.
+5. Starts the function in a JVM of its own, as on Lambda, given its environment, the emulator's address and keys, and a trust store of the JDK's certificates with the emulator's added. A small runner, using only the JDK, takes each event over HTTP on loopback, so nothing is added to the application's class path. It opens the function at once, so a failure to start is seen at once.
+6. Serves it through OfficeCloud's `LocalFunctionUrl` on `https://localhost:8443`, with the front end's built files, sending to the function the paths the distribution would. The certificate, made for each run, is written beside it, so a browser can trust only it.
+
+Each line the function writes goes to its log group in the emulator, as Lambda sends it. A usage line, one with `usage` as OfficeCloud's `UsageEndpoint` writes it, also goes to the usage file of the prompt being tried, `changes/<change>/<prompt>.usage.jsonl`, with that `change`, `prompt` and its `time` added. `-Dofficebuild.change` names the change being worked on, `-Dofficebuild.prompt` the prompt tried, and `-Dofficebuild.startedFrom` the prompt the change started from. The usage files of the change, and those two prompts, are put back at their own times.
+
+Each status is one line, `OFFICEBUILD_RUN` and its JSON: `running` with the `address` and `certificate`, or a failure with its `message`: `emulator_not_started`, `deploy_failed`, `seed_not_loaded`, `usage_not_restored` or `application_not_started`, then `application_stopped` if it stops by itself. A seed failure names the file, the entry and what is wrong, for the AI to correct. While running, `target/officebuild/run/run.json` gives the address, the log group and the emulator's port. Stopping Maven stops the function and the emulator.
+
+The goal `officebuild:usage` asks the running application's log group a Logs Insights query, `-Dofficebuild.query`, over `-Dofficebuild.days`, 30 by default. Its answer is one line, `OFFICEBUILD_USAGE` and its JSON: `answered` with its `rows`, or `not_running` or `query_failed`. Once live, it is to ask AWS.
+
+The MCP server's tools `run`, `stop` and `usage` use them. `run` builds first, then starts `officebuild:run`, keeping it running, and answers once it gives its status, with `build_failed` if the build fails. Running again stops it first, and the server stops it when it stops itself.
+
+Not yet: only one function runs locally; storage's addresses for the browser, served through `LocalFunctionUrl`'s `/.local/s3/`; and asking AWS once live.
+
 ### Open questions
 
 * Whether the goal to create an application from the template is also offered without a project, as `mvn net.officefloor.build:officebuild-maven-plugin:create`, for developers.

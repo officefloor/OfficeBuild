@@ -1,0 +1,50 @@
+package net.officefloor.build.maven.run;
+
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Function standing in for an application, using only the JDK, as Lambda runs
+ * it: answers its paths, and writes a usage line as OfficeCloud's
+ * <code>UsageEndpoint</code> does.
+ *
+ * @author Daniel Sagenschneider
+ */
+public class TestHandler {
+
+	private static final Pattern PATH = Pattern.compile("\"rawPath\"\\s*:\\s*\"([^\"]*)\"");
+
+	/**
+	 * Opens, as Lambda's start does, failing if told to.
+	 */
+	public static void open() {
+		if (System.getenv("TEST_FAIL_OPEN") != null) {
+			throw new IllegalStateException("Told to fail");
+		}
+		System.out.println("Opened with table " + System.getenv("TABLE"));
+	}
+
+	public void handleRequest(InputStream input, OutputStream output) throws Exception {
+		String event = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+		Matcher matcher = PATH.matcher(event);
+		String path = matcher.find() ? matcher.group(1) : "";
+		String body;
+		switch (path) {
+		case "/api/alive":
+			System.out.println("{\"usage\":\"page\",\"visit\":\"visit-1234\",\"path\":\"/orders\"}");
+			body = "";
+			break;
+		case "/api/environment":
+			body = System.getenv("AWS_ENDPOINT_URL") + " " + System.getenv("OFFICECLOUD_ORIGIN");
+			break;
+		default:
+			body = "Hello from " + path;
+		}
+		output.write(("{\"statusCode\":200,\"headers\":{\"content-type\":\"text/plain\"},\"body\":\""
+				+ body.replace("\"", "\\\"") + "\"}").getBytes(StandardCharsets.UTF_8));
+	}
+
+}

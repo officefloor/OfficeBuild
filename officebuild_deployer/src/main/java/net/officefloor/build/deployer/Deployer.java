@@ -26,6 +26,7 @@ import net.officefloor.cloud.cloudformation.AfterDeploymentContext;
 import net.officefloor.cloud.cloudformation.AfterDeploymentWork;
 import net.officefloor.cloud.cloudformation.CloudFormationTemplate;
 import net.officefloor.cloud.cloudformation.FrontDoor;
+import net.officefloor.cloud.cloudformation.Seed;
 import net.officefloor.cloud.cloudformation.Upload;
 import software.amazon.awssdk.awscore.client.builder.AwsClientBuilder;
 import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
@@ -368,6 +369,220 @@ public class Deployer {
 				(address != null) ? "Deployed " + this.configuration.application + " at " + address
 						: "Deployed " + this.configuration.application);
 		return new Result(address, stackNames, outputs);
+	}
+
+	/**
+	 * Seed data failed to load, such as not being in its format. The message
+	 * says what is wrong, so whoever wrote the seed data can correct it.
+	 */
+	public static class SeedNotLoadedException extends Exception {
+
+		private static final long serialVersionUID = 1L;
+
+		private SeedNotLoadedException(String id, Exception cause) {
+			super("Seed data " + id + " not loaded: " + cause.getMessage(), cause);
+		}
+	}
+
+	/**
+	 * What runs locally, once deployed to AWS Emulator.
+	 */
+	public static class LocalResult {
+
+		/**
+		 * A function to run in a JVM of its own.
+		 */
+		public static class Function {
+
+			private final String handler;
+
+			private final Map<String, String> environment;
+
+			private final String logGroup;
+
+			private Function(String handler, Map<String, String> environment, String logGroup) {
+				this.handler = handler;
+				this.environment = environment;
+				this.logGroup = logGroup;
+			}
+
+			/**
+			 * Obtains the handler.
+			 *
+			 * @return Handler, such as <code>package.Class::handleRequest</code>.
+			 */
+			public String getHandler() {
+				return this.handler;
+			}
+
+			/**
+			 * Obtains the environment the function is given, as on Lambda.
+			 *
+			 * @return Environment variables.
+			 */
+			public Map<String, String> getEnvironment() {
+				return this.environment;
+			}
+
+			/**
+			 * Obtains the function's log group, in the emulator.
+			 *
+			 * @return Name of the log group, or <code>null</code> if none.
+			 */
+			public String getLogGroup() {
+				return this.logGroup;
+			}
+		}
+
+		private final Function function;
+
+		private final boolean isFrontEnd;
+
+		private final List<String> functionPaths;
+
+		private LocalResult(Function function, boolean isFrontEnd, List<String> functionPaths) {
+			this.function = function;
+			this.isFrontEnd = isFrontEnd;
+			this.functionPaths = functionPaths;
+		}
+
+		/**
+		 * Obtains the function.
+		 *
+		 * @return {@link Function}, or <code>null</code> if the application has
+		 *         none.
+		 */
+		public Function getFunction() {
+			return this.function;
+		}
+
+		/**
+		 * Indicates whether a front end's files are served, with only
+		 * {@link #getFunctionPaths()} sent to the function.
+		 *
+		 * @return <code>true</code> if a front end is served.
+		 */
+		public boolean isFrontEnd() {
+			return this.isFrontEnd;
+		}
+
+		/**
+		 * Obtains the paths sent to the function when a front end is served.
+		 *
+		 * @return Path prefixes, such as <code>/api/</code>.
+		 */
+		public List<String> getFunctionPaths() {
+			return this.functionPaths;
+		}
+	}
+
+	/**
+	 * <p>
+	 * Deploys the application to AWS Emulator, to run it locally, then loads its
+	 * seed data.
+	 * <p>
+	 * Only what the function uses is deployed. The hosting each part marks as
+	 * left out locally runs by other means: the function in a JVM of its own,
+	 * behind a local function URL serving the front end's files. So no code or
+	 * files are uploaded. The work after deployment runs as on AWS, with no
+	 * answers, as there is no person to ask.
+	 *
+	 * @param origin Address the application runs at locally, such as
+	 *               <code>https://localhost:8443</code>.
+	 * @param seed   The application's seed folder.
+	 * @return {@link LocalResult}.
+	 * @throws SeedNotLoadedException If seed data fails to load.
+	 * @throws Exception              If fails to deploy.
+	 */
+	public LocalResult deployLocally(String origin, Path seed) throws Exception {
+		if (!this.isEmulator()) {
+			throw new IllegalStateException("Running locally deploys only to AWS Emulator");
+		}
+		Manifest manifest = Manifest.read(this.configuration.deployment);
+		this.checkProvidedSecrets(manifest);
+
+		// Stacks, in order, without their hosting
+		Map<String, Map<String, String>> outputs = new LinkedHashMap<>();
+		List<LocalStack.Function> functions = new ArrayList<>();
+		Map<LocalStack.Function, String> functionStacks = new LinkedHashMap<>();
+		boolean isFrontEnd = false;
+		List<String> functionPaths = new ArrayList<>();
+		for (Manifest.Stack stack : manifest.stacks) {
+			LocalStack local = new LocalStack(stack.key, stack.templateBody, stack.notRunLocally);
+			for (LocalStack.Function function : local.functions) {
+				functions.add(function);
+				functionStacks.put(function, stack.key);
+			}
+			isFrontEnd |= local.isFrontEnd;
+			functionPaths.addAll(local.functionPaths);
+			if (local.templateBody == null) {
+				this.configuration.progress.accept("Leaving out " + stack.key + ", as it is all hosting");
+				continue;
+			}
+			Map<String, String> given = new LinkedHashMap<>();
+			for (Map<String, String> input : stack.inputs) {
+				if (local.parameters.contains(input.get("Parameter"))) {
+					String value = outputs.getOrDefault(input.get("Stack"), Map.of()).get(input.get("Output"));
+					if (value == null) {
+						throw new IllegalStateException("Stack " + input.get("Stack") + " gave no output "
+								+ input.get("Output") + " for " + stack.key + " when run locally");
+					}
+					given.put(input.get("Parameter"), value);
+				}
+			}
+			for (String parameter : local.parameters) {
+				if (given.containsKey(parameter)) {
+					continue;
+				} else if (FrontDoor.ORIGIN_PARAMETER.equals(parameter)) {
+					given.put(parameter, origin);
+				} else if (!stack.parameterDefaults.containsKey(parameter)) {
+					throw new IllegalStateException(
+							"Nothing gives parameter " + parameter + " of stack " + stack.key + " when run locally");
+				}
+			}
+			outputs.put(stack.key, this.deployStack(this.region(stack),
+					stackName(this.configuration.application, stack.key), local.templateBody, given, null));
+		}
+		if (functions.size() > 1) {
+			throw new IllegalStateException("Only one function runs locally, but the application has "
+					+ functions.size());
+		}
+
+		// Secrets, then the work CloudFormation cannot do, then the seed data
+		this.writeSecrets(manifest);
+		AfterDeploymentContext context = this.context(manifest,
+				outputs.getOrDefault(CloudFormationTemplate.MAIN_STACK, Map.of()), origin, Map.of());
+		for (AfterDeploymentWork work : manifest.afterDeployments) {
+			this.configuration.progress.accept("Running " + work.getId());
+			work.run(context);
+		}
+		for (Seed loading : manifest.seeds) {
+			this.configuration.progress.accept("Loading seed data " + loading.getId());
+			try {
+				loading.load(seed, context);
+			} catch (Exception ex) {
+				throw new SeedNotLoadedException(loading.getId(), ex);
+			}
+		}
+
+		// The function, with the environment the stack gives it
+		LocalResult.Function function = null;
+		if (!functions.isEmpty()) {
+			LocalStack.Function found = functions.get(0);
+			Map<String, String> stackOutputs = outputs.getOrDefault(functionStacks.get(found), Map.of());
+			Map<String, String> environment = new LinkedHashMap<>(found.environment);
+			for (Map.Entry<String, String> output : found.environmentOutputs.entrySet()) {
+				String value = stackOutputs.get(output.getKey());
+				if (value == null) {
+					throw new IllegalStateException("No value for " + output.getValue() + " of the function");
+				}
+				environment.put(output.getValue(), value);
+			}
+			String logGroup = (found.logGroupOutput == null) ? null : stackOutputs.get(found.logGroupOutput);
+			function = new LocalResult.Function(found.handler, Map.copyOf(environment), logGroup);
+		}
+		this.configuration.progress.accept("Deployed " + this.configuration.application + " to run locally");
+		return new LocalResult(function, isFrontEnd, List.copyOf(functionPaths));
 	}
 
 	/**

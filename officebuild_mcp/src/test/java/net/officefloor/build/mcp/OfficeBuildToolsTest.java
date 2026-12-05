@@ -55,6 +55,118 @@ public class OfficeBuildToolsTest {
 			lines.forEach(output);
 			return (run < this.exits.size()) ? this.exits.get(run) : 0;
 		}
+
+		/**
+		 * Each Maven left running, whether stopped.
+		 */
+		private final List<boolean[]> started = new ArrayList<>();
+
+		@Override
+		public Started start(Path folder, List<String> arguments, Map<String, String> environment,
+				java.util.function.Consumer<String> output) {
+			int run = this.arguments.size();
+			this.arguments.add(arguments);
+			this.environments.add(new LinkedHashMap<>(environment));
+			boolean[] isStopped = new boolean[1];
+			this.started.add(isStopped);
+			(run < this.outputs.size() ? this.outputs.get(run) : List.<String>of()).forEach(output);
+			return new Started() {
+
+				@Override
+				public boolean isAlive() {
+					return !isStopped[0];
+				}
+
+				@Override
+				public void stop() {
+					isStopped[0] = true;
+				}
+			};
+		}
+	}
+
+	@Test
+	public void runsAfterBuilding() throws Exception {
+		RecordedMaven maven = new RecordedMaven().answer(0).answer(0, "[INFO] Starting AWS Emulator in Docker",
+				"[INFO] [shop] Opened", "[INFO] OFFICEBUILD_RUN {\"status\":\"running\",\"address\":"
+						+ "\"https://localhost:8443\",\"certificate\":\"/run/certificate.pem\"}");
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+		OfficeBuildTools.Outcome outcome = tools.run("change-2", "change-2/0003", "change-1/0007", Map.of(),
+				this.progress::add);
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals("running", outcome.getDetails().get("status"));
+		assertEquals("https://localhost:8443", outcome.getDetails().get("address"));
+		assertEquals("/run/certificate.pem", outcome.getDetails().get("certificate"));
+
+		// Built, then run with the prompt tried
+		assertEquals(List.of("-B", "install", "-DskipTests"), maven.arguments.get(0));
+		assertEquals(List.of("-B", "-pl", "app", OfficeBuildTools.PLUGIN + ":run", "-Dofficebuild.change=change-2",
+				"-Dofficebuild.prompt=change-2/0003", "-Dofficebuild.startedFrom=change-1/0007"),
+				maven.arguments.get(1));
+		assertTrue(this.progress.contains("Starting AWS Emulator in Docker"), this.progress.toString());
+		assertFalse(this.progress.contains("[shop] Opened"), "The application's own lines are not progress");
+		assertTrue(tools.isRunning());
+
+		// Running again stops it first
+		maven.answer(0).answer(0, "[INFO] OFFICEBUILD_RUN {\"status\":\"running\",\"address\":\"https://localhost:8443\"}");
+		assertTrue(tools.run(null, null, null, Map.of(), this.progress::add).isSuccess());
+		assertTrue(maven.started.get(0)[0], "Stopped first");
+		assertEquals(List.of("-B", "-pl", "app", OfficeBuildTools.PLUGIN + ":run"), maven.arguments.get(3));
+
+		// Stopped
+		assertEquals("stopped", tools.stop().getDetails().get("status"));
+		assertTrue(maven.started.get(1)[0]);
+		assertFalse(tools.isRunning());
+	}
+
+	@Test
+	public void runGivesItsStatus() throws Exception {
+		RecordedMaven maven = new RecordedMaven().answer(0).answer(1, "[INFO] OFFICEBUILD_RUN {\"status\":"
+				+ "\"seed_not_loaded\",\"message\":\"Seed data store-orders not loaded: Seed data orders.json key"
+				+ " order-1 field total must be text\"}");
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+		OfficeBuildTools.Outcome outcome = tools.run(null, null, null, Map.of(), this.progress::add);
+		assertFalse(outcome.isSuccess());
+		assertEquals("seed_not_loaded", outcome.getDetails().get("status"));
+		assertEquals("Seed data store-orders not loaded: Seed data orders.json key order-1 field total must be text",
+				outcome.getMessage());
+		assertTrue(maven.started.get(0)[0], "Stopped");
+		assertFalse(tools.isRunning());
+	}
+
+	@Test
+	public void runOnlyOnceBuilt() throws Exception {
+		RecordedMaven maven = new RecordedMaven().answer(1, "[ERROR] COMPILATION ERROR : Shop.java:[3,1] ';' expected");
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+		OfficeBuildTools.Outcome outcome = tools.run(null, null, null, Map.of(), this.progress::add);
+		assertFalse(outcome.isSuccess());
+		assertEquals("build_failed", outcome.getDetails().get("status"));
+		assertTrue(outcome.getMessage().contains("';' expected"), outcome.getMessage());
+		assertEquals(1, maven.arguments.size(), "Not run");
+	}
+
+	@Test
+	public void usageAnswered() throws Exception {
+		RecordedMaven maven = new RecordedMaven().answer(0, "[INFO] OFFICEBUILD_USAGE {\"status\":\"answered\","
+				+ "\"rows\":[{\"usage\":\"page\",\"count(*)\":\"2\"}]}");
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+		OfficeBuildTools.Outcome outcome = tools.usage("filter ispresent(usage) | stats count(*) by usage", 7);
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals("[{\"usage\":\"page\",\"count(*)\":\"2\"}]", outcome.getMessage());
+		assertEquals(List.of("-B", "-pl", "app", OfficeBuildTools.PLUGIN + ":usage",
+				"-Dofficebuild.query=filter ispresent(usage) | stats count(*) by usage", "-Dofficebuild.days=7"),
+				maven.arguments.get(0));
+	}
+
+	@Test
+	public void usageWhileNotRunning() throws Exception {
+		RecordedMaven maven = new RecordedMaven().answer(1, "[INFO] OFFICEBUILD_USAGE {\"status\":\"not_running\","
+				+ "\"message\":\"The application is not running. Run it first\"}");
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords)
+				.usage("fields @message", null);
+		assertFalse(outcome.isSuccess());
+		assertEquals("not_running", outcome.getDetails().get("status"));
+		assertEquals("The application is not running. Run it first", outcome.getMessage());
 	}
 
 	@TempDir

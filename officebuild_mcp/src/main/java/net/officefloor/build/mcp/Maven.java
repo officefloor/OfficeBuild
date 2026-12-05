@@ -39,28 +39,117 @@ public interface Maven {
 			throws IOException, InterruptedException;
 
 	/**
+	 * Maven left running, such as running the application.
+	 */
+	interface Started {
+
+		/**
+		 * Indicates whether still running.
+		 *
+		 * @return <code>true</code> if running.
+		 */
+		boolean isAlive();
+
+		/**
+		 * Stops it, and all it started, waiting until stopped.
+		 *
+		 * @throws InterruptedException If interrupted waiting.
+		 */
+		void stop() throws InterruptedException;
+	}
+
+	/**
+	 * Starts Maven, leaving it running, such as to run the application until
+	 * stopped.
+	 *
+	 * @param folder      Folder to run in.
+	 * @param arguments   Arguments, such as the goal.
+	 * @param environment Further environment variables. Never written out.
+	 * @param output      Receives each line Maven writes, from another thread.
+	 * @return {@link Started}.
+	 * @throws IOException If fails to start Maven.
+	 */
+	default Started start(Path folder, List<String> arguments, Map<String, String> environment,
+			Consumer<String> output) throws IOException {
+		throw new UnsupportedOperationException("This Maven can not be left running");
+	}
+
+	/**
 	 * Maven as installed: the project's wrapper, <code>mvnw</code>, when it has
 	 * one, otherwise <code>mvn</code>.
 	 *
 	 * @return {@link Maven}.
 	 */
 	static Maven installed() {
-		return (folder, arguments, environment, output) -> {
-			List<String> command = new ArrayList<>();
-			Path wrapper = folder.resolve("mvnw");
-			command.add(Files.isExecutable(wrapper) ? wrapper.toString() : "mvn");
-			command.addAll(arguments);
-			ProcessBuilder builder = new ProcessBuilder(command).directory(folder.toFile()).redirectErrorStream(true);
-			builder.environment().putAll(environment);
-			Process process = builder.start();
-			process.getOutputStream().close(); // never waits on a person
-			try (BufferedReader reader = new BufferedReader(
-					new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-				for (String line = reader.readLine(); line != null; line = reader.readLine()) {
-					output.accept(line);
+		return new Maven() {
+
+			private Process process(Path folder, List<String> arguments, Map<String, String> environment)
+					throws IOException {
+				List<String> command = new ArrayList<>();
+				Path wrapper = folder.resolve("mvnw");
+				command.add(Files.isExecutable(wrapper) ? wrapper.toString() : "mvn");
+				command.addAll(arguments);
+				ProcessBuilder builder = new ProcessBuilder(command).directory(folder.toFile())
+						.redirectErrorStream(true);
+				builder.environment().putAll(environment);
+				Process process = builder.start();
+				process.getOutputStream().close(); // never waits on a person
+				return process;
+			}
+
+			private void read(Process process, Consumer<String> output) throws IOException {
+				try (BufferedReader reader = new BufferedReader(
+						new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+					for (String line = reader.readLine(); line != null; line = reader.readLine()) {
+						output.accept(line);
+					}
 				}
 			}
-			return process.waitFor();
+
+			@Override
+			public int run(Path folder, List<String> arguments, Map<String, String> environment,
+					Consumer<String> output) throws IOException, InterruptedException {
+				Process process = this.process(folder, arguments, environment);
+				this.read(process, output);
+				return process.waitFor();
+			}
+
+			@Override
+			public Started start(Path folder, List<String> arguments, Map<String, String> environment,
+					Consumer<String> output) throws IOException {
+				Process process = this.process(folder, arguments, environment);
+				Thread reader = new Thread(() -> {
+					try {
+						this.read(process, output);
+					} catch (IOException ex) {
+						// Stopped
+					}
+				}, "officebuild-maven-output");
+				reader.setDaemon(true);
+				reader.start();
+				return new Started() {
+
+					@Override
+					public boolean isAlive() {
+						return process.isAlive();
+					}
+
+					@Override
+					public void stop() throws InterruptedException {
+
+						// Maven first, so it stops what it started, then anything left
+						List<ProcessHandle> started = process.descendants().toList();
+						process.destroy();
+						if (!process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)) {
+							process.destroyForcibly();
+						}
+						for (ProcessHandle left : started) {
+							left.destroyForcibly();
+						}
+						reader.join(5000);
+					}
+				};
+			}
 		};
 	}
 

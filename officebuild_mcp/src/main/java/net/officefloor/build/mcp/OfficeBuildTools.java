@@ -69,6 +69,30 @@ public class OfficeBuildTools {
 	private static final Pattern ADDRESS = Pattern.compile("Application is at (\\S+)");
 
 	/**
+	 * Start of each status line of <code>officebuild:run</code>, as
+	 * <code>RunMojo.STATUS_LINE</code>.
+	 */
+	static final String RUN_STATUS = "OFFICEBUILD_RUN ";
+
+	/**
+	 * Start of the answer's line of <code>officebuild:usage</code>, as
+	 * <code>UsageMojo.ANSWER_LINE</code>.
+	 */
+	static final String USAGE_ANSWER = "OFFICEBUILD_USAGE ";
+
+	/**
+	 * Detail giving the fixed status of running the application.
+	 */
+	static final String STATUS = "status";
+
+	/**
+	 * Longest to wait for the application to start, once built.
+	 */
+	static final Duration RUN_TIMEOUT = Duration.ofMinutes(5);
+
+	private static final tools.jackson.databind.ObjectMapper mapper = new tools.jackson.databind.ObjectMapper();
+
+	/**
 	 * Outcome of a tool, in plain words.
 	 */
 	public static class Outcome {
@@ -147,6 +171,11 @@ public class OfficeBuildTools {
 	private final Map<String, PasswordPage.Request> pending = new LinkedHashMap<>();
 
 	/**
+	 * The application running locally, or <code>null</code>.
+	 */
+	private Maven.Started running = null;
+
+	/**
 	 * Instantiate.
 	 *
 	 * @param folder    Folder of the application's project.
@@ -200,6 +229,187 @@ public class OfficeBuildTools {
 				? new Outcome(true, "Built " + project.getApplication() + (isTests ? ", with its tests passing" : ""),
 						Map.of())
 				: run.failure("Building " + project.getApplication() + " failed");
+	}
+
+	/**
+	 * <p>
+	 * Runs the application locally, as on AWS, stopping it first if running:
+	 * builds it, then starts AWS Emulator afresh, deploys what the function uses,
+	 * loads the seed data, puts back the usage kept of the change, and starts
+	 * it. It keeps running until stopped.
+	 * <p>
+	 * Gives a fixed status: <code>running</code> with its address, or a failure
+	 * such as <code>build_failed</code> or <code>seed_not_loaded</code>, with a
+	 * message saying what is wrong.
+	 *
+	 * @param change      Change being worked on, whose usage is put back. May be
+	 *                    <code>null</code>.
+	 * @param prompt      Prompt whose change is tried, as
+	 *                    <code>&lt;change&gt;/&lt;prompt&gt;</code>, keeping what
+	 *                    the person does. May be <code>null</code> to keep none.
+	 * @param startedFrom Prompt the change started from, whose usage is also put
+	 *                    back. May be <code>null</code>.
+	 * @param properties  Build properties.
+	 * @param progress    Receives what is being done.
+	 * @return {@link Outcome}.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public synchronized Outcome run(String change, String prompt, String startedFrom, Map<String, String> properties,
+			Consumer<String> progress) throws Exception {
+		this.stop();
+		Project project = Project.find(this.folder);
+
+		// Built first, as what runs is what was built
+		Outcome failed = this.components(List.of(ComponentServer.BUILD_TOOL), null, progress, new ArrayList<>());
+		if (failed != null) {
+			return status(failed, "build_failed");
+		}
+		List<String> build = new ArrayList<>(List.of("-B", "install", "-DskipTests"));
+		build.addAll(properties(properties));
+		Run built = this.run(project, build, Map.of(), progress);
+		if (!built.isSuccess()) {
+			return status(built.failure("Building " + project.getApplication() + " failed"), "build_failed");
+		}
+
+		// Run, until its status
+		List<String> arguments = new ArrayList<>(List.of("-B", "-pl", project.getModule(), PLUGIN + ":run"));
+		if (change != null) {
+			arguments.add("-Dofficebuild.change=" + change);
+		}
+		if (prompt != null) {
+			arguments.add("-Dofficebuild.prompt=" + prompt);
+		}
+		if (startedFrom != null) {
+			arguments.add("-Dofficebuild.startedFrom=" + startedFrom);
+		}
+		arguments.addAll(properties(properties));
+		java.util.concurrent.CompletableFuture<Map<String, Object>> status = new java.util.concurrent.CompletableFuture<>();
+		List<String> errors = java.util.Collections.synchronizedList(new ArrayList<>());
+		Maven.Started started = this.maven.start(project.getFolder(), arguments, Map.of(), (line) -> {
+			int index = line.indexOf(RUN_STATUS);
+			if (index >= 0) {
+				try {
+					@SuppressWarnings("unchecked")
+					Map<String, Object> read = mapper.readValue(line.substring(index + RUN_STATUS.length()),
+							Map.class);
+					status.complete(read);
+				} catch (Exception ex) {
+					// Not a status
+				}
+			} else if (line.startsWith("[ERROR]") && (errors.size() < MOST_ERROR_LINES)) {
+				errors.add(line.substring("[ERROR]".length()).trim());
+			} else if (line.startsWith("[INFO] ") && !status.isDone()) {
+				String message = line.substring("[INFO] ".length());
+				if (!message.isBlank() && ROUTINE.stream().noneMatch(message::startsWith)
+						&& !SUMMARY.matcher(message).matches() && !message.startsWith("[")) {
+					progress.accept(message);
+				}
+			}
+		});
+		this.running = started;
+		Map<String, Object> result = null;
+		long end = System.currentTimeMillis() + RUN_TIMEOUT.toMillis();
+		while ((result == null) && (System.currentTimeMillis() < end)) {
+			try {
+				result = status.get(500, java.util.concurrent.TimeUnit.MILLISECONDS);
+			} catch (java.util.concurrent.TimeoutException ex) {
+				if (!started.isAlive()) {
+					Thread.sleep(500); // its last lines
+					result = status.getNow(Map.of(STATUS, "application_not_started", "message",
+							"Running " + project.getApplication() + " failed"
+									+ (errors.isEmpty() ? "" : ": " + String.join("\n", errors))));
+				}
+			}
+		}
+		if (result == null) {
+			result = Map.of(STATUS, "application_not_started", "message", project.getApplication()
+					+ " did not start within " + RUN_TIMEOUT.toMinutes() + " minutes");
+		}
+		Map<String, Object> details = new LinkedHashMap<>(result);
+		if (!"running".equals(details.get(STATUS))) {
+			this.stop();
+			return new Outcome(false, String.valueOf(details.get("message")), details);
+		}
+		return new Outcome(true, project.getApplication() + " is running at " + details.get("address"), details);
+	}
+
+	/**
+	 * Stops the application running locally.
+	 *
+	 * @return {@link Outcome}.
+	 * @throws InterruptedException If interrupted waiting.
+	 */
+	public synchronized Outcome stop() throws InterruptedException {
+		Maven.Started stopping = this.running;
+		this.running = null;
+		if (stopping == null) {
+			return new Outcome(true, "The application was not running", Map.of(STATUS, "stopped"));
+		}
+		stopping.stop();
+		return new Outcome(true, "Stopped the application", Map.of(STATUS, "stopped"));
+	}
+
+	/**
+	 * Indicates whether the application is running locally.
+	 *
+	 * @return <code>true</code> if running.
+	 */
+	public synchronized boolean isRunning() {
+		return (this.running != null) && this.running.isAlive();
+	}
+
+	/**
+	 * Asks what the person did in the application running locally, with a Logs
+	 * Insights query of its log group. Each usage line has <code>usage</code>,
+	 * <code>visit</code> and <code>path</code>, and those kept while trying a
+	 * change name its <code>change</code> and <code>prompt</code>.
+	 *
+	 * @param query Logs Insights query, such as
+	 *              <code>filter ispresent(usage) | stats count(*) by usage, prompt</code>.
+	 * @param days  How many days back to look, or <code>null</code> for the 30
+	 *              kept.
+	 * @return {@link Outcome}, with the <code>rows</code>.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome usage(String query, Integer days) throws Exception {
+		if ((query == null) || query.isBlank()) {
+			return new Outcome(false, "Give a Logs Insights query", Map.of(STATUS, "query_failed"));
+		}
+		Project project = Project.find(this.folder);
+		List<String> arguments = new ArrayList<>(
+				List.of("-B", "-pl", project.getModule(), PLUGIN + ":usage", "-Dofficebuild.query=" + query));
+		if (days != null) {
+			arguments.add("-Dofficebuild.days=" + days);
+		}
+		Map<String, Object> answer = null;
+		Run run = this.run(project, arguments, Map.of(), (message) -> {
+		});
+		for (String line : run.lines) {
+			int index = line.indexOf(USAGE_ANSWER);
+			if (index >= 0) {
+				@SuppressWarnings("unchecked")
+				Map<String, Object> read = mapper.readValue(line.substring(index + USAGE_ANSWER.length()), Map.class);
+				answer = read;
+			}
+		}
+		if (answer == null) {
+			return status(run.failure("The query failed"), "query_failed");
+		}
+		Map<String, Object> details = new LinkedHashMap<>(answer);
+		if (!"answered".equals(details.get(STATUS))) {
+			return new Outcome(false, String.valueOf(details.get("message")), details);
+		}
+		return new Outcome(true, mapper.writeValueAsString(details.get("rows")), details);
+	}
+
+	/**
+	 * Gives a failure its fixed status.
+	 */
+	private static Outcome status(Outcome failure, String status) {
+		Map<String, Object> details = new LinkedHashMap<>(failure.getDetails());
+		details.put(STATUS, status);
+		details.put("message", failure.getMessage());
+		return new Outcome(false, failure.getMessage(), details);
 	}
 
 	/**

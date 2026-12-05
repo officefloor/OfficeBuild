@@ -11,6 +11,7 @@ import java.util.Map;
 import net.officefloor.cloud.cloudformation.AfterDeploymentWork;
 import net.officefloor.cloud.cloudformation.ApplicationAssembly;
 import net.officefloor.cloud.cloudformation.CloudFormationTemplate;
+import net.officefloor.cloud.cloudformation.Seed;
 import net.officefloor.cloud.cloudformation.Upload;
 import tools.jackson.databind.ObjectMapper;
 
@@ -41,14 +42,20 @@ class Manifest {
 
 		final Map<String, String> parameterDefaults;
 
+		/**
+		 * Resources left out when the application runs locally.
+		 */
+		final List<String> notRunLocally;
+
 		private Stack(String key, String region, String templateBody, List<Map<String, String>> inputs,
-				List<String> parameters, Map<String, String> parameterDefaults) {
+				List<String> parameters, Map<String, String> parameterDefaults, List<String> notRunLocally) {
 			this.key = key;
 			this.region = region;
 			this.templateBody = templateBody;
 			this.inputs = inputs;
 			this.parameters = parameters;
 			this.parameterDefaults = parameterDefaults;
+			this.notRunLocally = notRunLocally;
 		}
 
 		boolean isMain() {
@@ -85,6 +92,11 @@ class Manifest {
 	final List<AfterDeploymentWork> afterDeployments;
 
 	final List<Upload> uploads;
+
+	/**
+	 * Seed data loaded when the application runs locally.
+	 */
+	final List<Seed> seeds;
 
 	/**
 	 * Reads the deployment.
@@ -133,7 +145,8 @@ class Manifest {
 				inputs.add(Map.copyOf((Map<String, String>) input));
 			}
 			stacks.add(new Stack((String) entry.get("Stack"), (String) entry.get("Region"), body, List.copyOf(inputs),
-					List.copyOf((List<String>) entry.getOrDefault("Parameters", List.of())), Map.copyOf(defaults)));
+					List.copyOf((List<String>) entry.getOrDefault("Parameters", List.of())), Map.copyOf(defaults),
+					List.copyOf((List<String>) entry.getOrDefault("NotRunLocally", List.of()))));
 		}
 		this.stacks = List.copyOf(stacks);
 
@@ -159,6 +172,11 @@ class Manifest {
 			uploads.add(Upload.load((Map<String, Object>) item, null));
 		}
 		this.uploads = List.copyOf(uploads);
+		List<Seed> seeds = new ArrayList<>();
+		for (Object item : (List<Object>) manifest.getOrDefault("Seeds", List.of())) {
+			seeds.add(Seed.load((Map<String, Object>) item, null));
+		}
+		this.seeds = List.copyOf(seeds);
 	}
 
 	/**
