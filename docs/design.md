@@ -139,6 +139,10 @@ The catalogue is gathered by a goal of OfficeBuild's Maven plugin, `officebuild:
 4. Read the description from each jar. Skip any jar without one.
 5. Put them together into one catalogue, each entry naming its BOM, coordinates and version, and whether it is from the platform.
 6. Keep the result in `target/officebuild/catalogue.json`, gathered again only when the BOM versions change.
+7. Mark what the application already uses, from its dependency tree, matched by each entry's coordinates. A component is `direct` when the application's `pom.xml` names it, or names what brought it in when it came with another, such as the key value store with sign in, which keeps its sessions there. This is worked out on each call, as the tree changes with each component added.
+
+So the AI sees hosting, `officecloud_lambda`, as already used, as every application has it from the template, and never adds a component twice.
+A component brought in by another is on the class path, but not yet added in `Application.java`. The AI adds it as its guide says, which also names it in `pom.xml`.
 
 The catalogue always follows the application's own versions, so each description matches the code the application builds with.
 Before an application exists, the goal gathers the catalogue of the platform at its own version.
@@ -161,9 +165,9 @@ Each tool runs OfficeBuild's Maven goals, such as `officebuild:catalogue`, so th
 | Tool | Does |
 | --- | --- |
 | `create_application` | Starts a new application from the template, importing the platform BOM at the version of the OfficeBuild running |
-| `list_components` | Lists every component: name, summary, when to use it, its services, and whether it is from the platform |
+| `list_components` | Lists every component: name, summary, when to use it, its services, whether it is from the platform, and whether the application already uses it, directly or through another |
 | `describe_component` | Gives one component's full guide and configuration |
-| `add_component` | Adds the component as a dependency, without a version as its BOM manages it |
+| `add_component` | Adds the component as a dependency, without a version as its BOM manages it. Answers `ALREADY_ADDED` when `pom.xml` already names it |
 | `check_upgrades` | Says whether the OfficeBuild running has a newer platform than the application names, and names newer releases of the other BOMs the application imports |
 
 ### Trust
