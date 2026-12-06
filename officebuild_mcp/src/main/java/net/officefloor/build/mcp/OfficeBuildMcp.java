@@ -62,12 +62,15 @@ public class OfficeBuildMcp {
 	 * container reaches it over the Docker network at
 	 * <code>http://officeassistant:PORT/mcp</code>.
 	 *
-	 * @param args <code>--http PORT</code> to listen over HTTP, then the
-	 *             optional folder of the application's project.
+	 * @param args <code>--http PORT</code> to listen over HTTP,
+	 *             <code>--window ADDRESS</code> to offer the tools of the
+	 *             window at that remote debugging address, then the optional
+	 *             folder of the application's project.
 	 * @throws Exception If fails to start.
 	 */
 	public static void main(String... args) throws Exception {
 		Integer httpPort = null;
+		String window = null;
 		Path givenFolder = null;
 		for (int i = 0; i < args.length; i++) {
 			String argument = args[i];
@@ -78,6 +81,13 @@ public class OfficeBuildMcp {
 				httpPort = port(args[++i]);
 			} else if (argument.startsWith("--http=")) {
 				httpPort = port(argument.substring("--http=".length()));
+			} else if ("--window".equals(argument)) {
+				if ((i + 1) >= args.length) {
+					throw new IllegalArgumentException("--window needs the remote debugging address of the window's browser");
+				}
+				window = args[++i];
+			} else if (argument.startsWith("--window=")) {
+				window = argument.substring("--window=".length());
 			} else if (argument.startsWith("-")) {
 				throw new IllegalArgumentException("Unknown option " + argument);
 			} else if (givenFolder != null) {
@@ -105,6 +115,18 @@ public class OfficeBuildMcp {
 		} catch (Exception ex) {
 			problems.add("Reading " + Components.SETTINGS_FILE + " failed: " + ex.getMessage());
 		}
+
+		// The window where the person tries the application, which the AI sees and
+		// works, though it is no component to build
+		List<ComponentServer> passed = new ArrayList<>(components);
+		if (window != null) {
+			try {
+				passed.add(WindowServer.start(window, json));
+			} catch (Exception ex) {
+				problems.add("The window's MCP server could not be started, with " + WindowServer.COMMAND + ": "
+						+ ex.getMessage());
+			}
+		}
 		OfficeBuildTools tools = new OfficeBuildTools(folder, Maven.installed(), passwords, components, problems);
 		Runtime.getRuntime().addShutdownHook(new Thread(() -> {
 			try {
@@ -114,15 +136,15 @@ public class OfficeBuildMcp {
 			}
 		}));
 		if (httpPort != null) {
-			HttpMcpServer server = startHttp(tools, components, httpPort.intValue());
+			HttpMcpServer server = startHttp(tools, passed, httpPort.intValue());
 			Runtime.getRuntime().addShutdownHook(new Thread(() -> {
 				server.close();
-				components.forEach(ComponentServer::close);
+				passed.forEach(ComponentServer::close);
 			}));
 			server.await();
 		} else {
-			Runtime.getRuntime().addShutdownHook(new Thread(() -> components.forEach(ComponentServer::close)));
-			start(tools, components, System.in, System.out);
+			Runtime.getRuntime().addShutdownHook(new Thread(() -> passed.forEach(ComponentServer::close)));
+			start(tools, passed, System.in, System.out);
 		}
 	}
 
@@ -306,7 +328,7 @@ public class OfficeBuildMcp {
 				continue;
 			}
 			McpSchema.Tool named = McpSchema.Tool.builder().name(component.getComponent() + "." + tool.name())
-					.title(tool.title()).description("For " + component.getComponent() + ": "
+					.title(tool.title()).description(component.getPurpose() + ": "
 							+ ((tool.description() != null) ? tool.description() : tool.name()))
 					.inputSchema(tool.inputSchema()).build();
 			specifications.add(SyncToolSpecification.builder().tool(named).callHandler((exchange, request) -> {

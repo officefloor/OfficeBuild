@@ -56,9 +56,21 @@ public class ChildServer implements ComponentServer {
 	 * @return {@link ChildServer}.
 	 */
 	public static ChildServer start(Components.Component component, McpJsonMapper json) {
-		ServerParameters parameters = ServerParameters.builder(component.getCommand()).args(component.getArguments())
-				.build();
-		return new ChildServer(component.getName(), new StdioClientTransport(parameters, json));
+		return start(component.getName(), component.getCommand(), component.getArguments(), json);
+	}
+
+	/**
+	 * Starts an MCP server by its command.
+	 *
+	 * @param name      Name, prefixing its tools.
+	 * @param command   Command.
+	 * @param arguments Arguments.
+	 * @param json      {@link McpJsonMapper}.
+	 * @return {@link ChildServer}.
+	 */
+	public static ChildServer start(String name, String command, List<String> arguments, McpJsonMapper json) {
+		ServerParameters parameters = ServerParameters.builder(command).args(arguments).build();
+		return new ChildServer(name, new StdioClientTransport(parameters, json));
 	}
 
 	private ChildServer(String component, StdioClientTransport transport) {

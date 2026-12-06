@@ -46,6 +46,15 @@ public interface ComponentServer extends AutoCloseable {
 	List<McpSchema.Tool> getTools();
 
 	/**
+	 * Obtains what its tools are for, starting each tool's description.
+	 *
+	 * @return Purpose, such as <code>For web</code>.
+	 */
+	default String getPurpose() {
+		return "For " + this.getComponent();
+	}
+
+	/**
 	 * Indicates whether the server has a tool.
 	 *
 	 * @param name Name of the tool.

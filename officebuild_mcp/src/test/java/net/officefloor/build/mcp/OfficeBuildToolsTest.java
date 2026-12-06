@@ -120,6 +120,29 @@ public class OfficeBuildToolsTest {
 	}
 
 	@Test
+	public void keepsRunningUntilBuilt() throws Exception {
+		RecordedMaven maven = new RecordedMaven().answer(0).answer(0,
+				"[INFO] OFFICEBUILD_RUN {\"status\":\"running\",\"address\":\"https://localhost:8443\"}");
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+		assertTrue(tools.run(null, null, null, Map.of(), this.progress::add).isSuccess());
+
+		// Looking at the application, or adding a component, leaves it running
+		assertTrue(tools.isRunning(), "Running as the person left it, so the AI sees its window");
+
+		// Building rewrites what it runs from, so stops it first
+		this.progress.clear();
+		assertTrue(tools.build(false, Map.of(), this.progress::add).isSuccess());
+		assertTrue(maven.started.get(0)[0], "Stopped to build");
+		assertFalse(tools.isRunning());
+		assertEquals("Stopping the application, to build it", this.progress.get(0));
+
+		// Not running, so nothing to stop
+		this.progress.clear();
+		assertTrue(tools.build(false, Map.of(), this.progress::add).isSuccess());
+		assertFalse(this.progress.contains("Stopping the application, to build it"));
+	}
+
+	@Test
 	public void stopWhileBuilding() throws Exception {
 
 		// Maven holding its build until let go, counting builds at once

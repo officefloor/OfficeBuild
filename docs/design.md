@@ -171,6 +171,8 @@ Each tool runs OfficeBuild's Maven goals, such as `officebuild:catalogue`, so th
 | `describe_component` | Gives one component's full guide, configuration and services, and whether the application uses it |
 | `add_component` | Adds the component as a dependency, without a version as its BOM manages it. Answers `already_added` when `pom.xml` already names it |
 
+Started with `--window <address>`, the server also passes on a few tools of Playwright's MCP server, attached to the browser at that remote debugging address, named `window.<tool>`, so the AI sees and works the window where the person tries the application. OfficeAssistant starts it so, for its application's window. Only the tools chosen in `WindowServer` are offered, `browser_navigate` goes only to this computer, and each answers `window_not_open` while there is no window. See The application's window in OfficeAssistant's `docs/lifecycle.md`.
+
 As built: `list_components`, `describe_component` and `add_component`. The template's `AGENTS.md` tells the AI to use a component rather than write its own. An application is created by `Seeding`, which OfficeAssistant runs, rather than by a tool, and `check_upgrades` waits until there is a published version to upgrade from.
 | `check_upgrades` | Says whether the OfficeBuild running has a newer platform than the application names, and names newer releases of the other BOMs the application imports |
 
@@ -255,7 +257,7 @@ Each status is one line, `OFFICEBUILD_RUN` and its JSON: `running` with the `add
 
 The goal `officebuild:usage` asks the log group of the application's last run a Logs Insights query, `-Dofficebuild.query`, over `-Dofficebuild.days`, 30 by default. It works while the application is stopped, as the emulator keeps the log group until the next run, so the AI can ask while it changes the application. Its answer is one line, `OFFICEBUILD_USAGE` and its JSON: `answered` with its `rows`, or `not_run` or `query_failed`. Once live, it is to ask AWS.
 
-The MCP server's tools `run`, `stop` and `usage` use them. `run` builds first, then starts `officebuild:run`, keeping it running, and answers once it gives its status, with `build_failed` if the build fails. Running again stops it first, and the server stops it when it stops itself. `stop` answers at once, even while a run is still building: that run then answers `stopped` and starts nothing. So OfficeAssistant can stop the application the moment the person sends a prompt. Builds never overlap, so a run's build and the AI's own wait for each other.
+The MCP server's tools `run`, `stop` and `usage` use them. `run` builds first, then starts `officebuild:run`, keeping it running, and answers once it gives its status, with `build_failed` if the build fails. Running again stops it first, and the server stops it when it stops itself. `stop` answers at once, even while a run is still building: that run then answers `stopped` and starts nothing. `build`, `check` and `deploy` stop it first, as building rewrites what it runs from, the back end's classes and the front end's built files. Until then it keeps running as the person left it, so the AI sees and works its window, and OfficeAssistant closes the window once it stops. Builds never overlap, so a run's build and the AI's own wait for each other.
 
 Not yet: only one function runs locally; storage's addresses for the browser, served through `LocalFunctionUrl`'s `/.local/s3/`; and asking AWS once live.
 

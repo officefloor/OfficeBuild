@@ -245,6 +245,7 @@ public class OfficeBuildTools {
 	public Outcome build(boolean isTests, Map<String, String> properties, Consumer<String> progress)
 			throws Exception {
 		Project project = Project.find(this.folder);
+		this.stopToBuild(progress);
 		List<String> arguments = new ArrayList<>(List.of("-B", "install"));
 		if (!isTests) {
 			arguments.add("-DskipTests");
@@ -404,6 +405,25 @@ public class OfficeBuildTools {
 	public boolean isRunning() {
 		Maven.Started current = this.running.get();
 		return (current != null) && current.isAlive();
+	}
+
+	/**
+	 * <p>
+	 * Stops the application running locally, as building rewrites what it runs
+	 * from: the back end's classes and the front end's built files.
+	 * <p>
+	 * Until something is built, the application keeps running as the person left
+	 * it, so the AI sees and works its window. OfficeAssistant sees it stop and
+	 * shows the person it is being built.
+	 *
+	 * @param progress Receives what is being done.
+	 * @throws InterruptedException If interrupted waiting.
+	 */
+	void stopToBuild(Consumer<String> progress) throws InterruptedException {
+		if (this.running.get() != null) {
+			progress.accept("Stopping the application, to build it");
+			this.stop();
+		}
 	}
 
 	/**
@@ -599,6 +619,7 @@ public class OfficeBuildTools {
 	public Outcome check(Map<String, String> properties, io.modelcontextprotocol.server.McpSyncServerExchange exchange,
 			Consumer<String> progress) throws Exception {
 		Project project = Project.find(this.folder);
+		this.stopToBuild(progress);
 		List<String> checked = new ArrayList<>();
 		Outcome failed = this.components(List.of(ComponentServer.BUILD_TOOL, ComponentServer.TEST_TOOL), exchange,
 				progress, checked);
@@ -687,6 +708,7 @@ public class OfficeBuildTools {
 	public Outcome deploy(String profile, String administrator, Map<String, String> properties, PersonAsker asker,
 			Consumer<String> progress) throws Exception {
 		Project project = Project.find(this.folder);
+		this.stopToBuild(progress);
 
 		// The first administrator's password, typed by the person
 		Map<String, String> environment = new LinkedHashMap<>();
