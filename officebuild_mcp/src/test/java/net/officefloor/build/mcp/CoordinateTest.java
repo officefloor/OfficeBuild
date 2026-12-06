@@ -37,6 +37,8 @@ public class CoordinateTest {
 
 	private final List<List<String>> mavenRuns = new ArrayList<>();
 
+	private int mavenExit = 0;
+
 	private final List<String> progress = new ArrayList<>();
 
 	/**
@@ -71,7 +73,7 @@ public class CoordinateTest {
 		return new OfficeBuildTools(this.folder, (directory, arguments, environment, output) -> {
 			this.mavenRuns.add(arguments);
 			output.accept("[INFO] Application is at https://d1.cloudfront.net");
-			return 0;
+			return this.mavenExit;
 		}, this.passwords, components, problems);
 	}
 
@@ -110,6 +112,7 @@ public class CoordinateTest {
 				this.progress::add);
 		assertTrue(outcome.isSuccess(), outcome.getMessage());
 		assertEquals("Checked shop: built and tested web, the back end. Everything passed", outcome.getMessage());
+		assertEquals("checked", outcome.getDetails().get("status"));
 
 		// The component built then tested, before the back end built and tested
 		assertEquals(List.of(ComponentServer.BUILD_TOOL, ComponentServer.TEST_TOOL), calls());
@@ -124,8 +127,19 @@ public class CoordinateTest {
 				this.progress::add);
 		assertFalse(outcome.isSuccess());
 		assertEquals("Building web failed: src/App.tsx: Unexpected token", outcome.getMessage());
+		assertEquals("check_failed", outcome.getDetails().get("status"));
 		assertEquals(List.of(ComponentServer.BUILD_TOOL), calls(), "Not tested");
 		assertEquals(List.of(), this.mavenRuns, "Back end not built");
+	}
+
+	@Test
+	public void checkFailsWhenBackEndFails() throws Exception {
+		this.mavenExit = 1;
+		OfficeBuildTools.Outcome outcome = tools(List.of(this.web), List.of()).check(Map.of(), null,
+				this.progress::add);
+		assertFalse(outcome.isSuccess());
+		assertEquals("check_failed", outcome.getDetails().get("status"));
+		assertEquals(List.of(List.of("-B", "install")), this.mavenRuns, "Back end built and tested");
 	}
 
 	@Test
@@ -152,6 +166,7 @@ public class CoordinateTest {
 				.check(Map.of(), null, this.progress::add);
 		assertFalse(outcome.isSuccess());
 		assertEquals("The MCP server of web could not be started", outcome.getMessage());
+		assertEquals("check_failed", outcome.getDetails().get("status"));
 		assertEquals(List.of(), this.mavenRuns);
 	}
 

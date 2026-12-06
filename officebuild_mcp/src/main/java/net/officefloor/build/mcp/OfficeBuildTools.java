@@ -88,9 +88,20 @@ public class OfficeBuildTools {
 	static final String CATALOGUE_ANSWER = "OFFICEBUILD_CATALOGUE ";
 
 	/**
-	 * Detail giving the fixed status of running the application.
+	 * Detail giving a tool's fixed status, such as of running or checking the
+	 * application.
 	 */
 	static final String STATUS = "status";
+
+	/**
+	 * Status of a check where everything built and every test passed.
+	 */
+	static final String CHECKED = "checked";
+
+	/**
+	 * Status of a check where something did not build, or a test failed.
+	 */
+	static final String CHECK_FAILED = "check_failed";
 
 	/**
 	 * Longest to wait for the application to start, once built.
@@ -624,7 +635,7 @@ public class OfficeBuildTools {
 		Outcome failed = this.components(List.of(ComponentServer.BUILD_TOOL, ComponentServer.TEST_TOOL), exchange,
 				progress, checked);
 		if (failed != null) {
-			return failed;
+			return status(failed, CHECK_FAILED);
 		}
 
 		// The back end, built and tested
@@ -633,11 +644,11 @@ public class OfficeBuildTools {
 		arguments.addAll(properties(properties));
 		Run run = this.run(project, arguments, Map.of(), progress);
 		if (!run.isSuccess()) {
-			return run.failure("Building or testing the back end failed");
+			return status(run.failure("Building or testing the back end failed"), CHECK_FAILED);
 		}
 		checked.add("the back end");
 		return new Outcome(true, "Checked " + project.getApplication() + ": built and tested "
-				+ String.join(", ", checked) + ". Everything passed", Map.of("checked", checked));
+				+ String.join(", ", checked) + ". Everything passed", Map.of(STATUS, CHECKED, "checked", checked));
 	}
 
 	/**

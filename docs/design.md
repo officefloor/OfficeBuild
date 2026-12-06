@@ -259,6 +259,8 @@ The goal `officebuild:usage` asks the log group of the application's last run a 
 
 The MCP server's tools `run`, `stop` and `usage` use them. `run` builds first, then starts `officebuild:run`, keeping it running, and answers once it gives its status, with `build_failed` if the build fails. Running again stops it first, and the server stops it when it stops itself. `stop` answers at once, even while a run is still building: that run then answers `stopped` and starts nothing. `build`, `check` and `deploy` stop it first, as building rewrites what it runs from, the back end's classes and the front end's built files. Until then it keeps running as the person left it, so the AI sees and works its window, and OfficeAssistant closes the window once it stops. Builds never overlap, so a run's build and the AI's own wait for each other.
 
+`check` answers a fixed status too: `checked` when everything built and every test passed, or `check_failed` with a message saying what failed. So OfficeAssistant's release run judges each stage from the status, never from the message. See step 10 of Building it in OfficeAssistant's `docs/lifecycle.md`.
+
 Not yet: only one function runs locally; storage's addresses for the browser, served through `LocalFunctionUrl`'s `/.local/s3/`; and asking AWS once live.
 
 ### Open questions

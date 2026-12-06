@@ -204,7 +204,8 @@ public class OfficeBuildMcp {
 		List<SyncToolSpecification> specifications = new ArrayList<>(specifications(tools, json));
 		specifications.add(tool(json, "check", "Check the application",
 				"Builds every component and runs every test locally, against AWS Emulator, in a fixed order, stopping at"
-						+ " the first failure. Use after each change, before trying or deploying it.",
+						+ " the first failure. Use after each change, before trying or deploying it."
+						+ " Gives a fixed status: checked, or check_failed with a message.",
 				"{\"type\":\"object\",\"properties\":{\"properties\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"},"
 						+ "\"description\":\"Build properties the application reads, given to Maven as -D\"}}}",
 				(arguments, asker, progress, exchange) -> tools.check(strings(arguments.get("properties")), exchange,
