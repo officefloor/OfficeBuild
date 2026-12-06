@@ -81,6 +81,13 @@ public class OfficeBuildTools {
 	static final String USAGE_ANSWER = "OFFICEBUILD_USAGE ";
 
 	/**
+	 * Start of the answer's line of <code>officebuild:catalogue</code> and
+	 * <code>officebuild:add</code>, as
+	 * <code>AbstractCatalogueMojo.ANSWER_LINE</code>.
+	 */
+	static final String CATALOGUE_ANSWER = "OFFICEBUILD_CATALOGUE ";
+
+	/**
 	 * Detail giving the fixed status of running the application.
 	 */
 	static final String STATUS = "status";
@@ -448,6 +455,123 @@ public class OfficeBuildTools {
 			return new Outcome(false, String.valueOf(details.get("message")), details);
 		}
 		return new Outcome(true, mapper.writeValueAsString(details.get("rows")), details);
+	}
+
+	/**
+	 * Lists the components the application can be made from, each with its
+	 * summary, when to use it, its AWS services, whether it is from the platform,
+	 * and whether the application already uses it: <code>direct</code>,
+	 * <code>through</code> another, named in <code>through</code>, or
+	 * <code>no</code>.
+	 *
+	 * @return {@link Outcome}, with the <code>components</code>.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome listComponents() throws Exception {
+		Map<String, Object> answer = this.catalogue(List.of());
+		if (!"listed".equals(answer.get(STATUS))) {
+			return new Outcome(false, String.valueOf(answer.get("message")), answer);
+		}
+		return new Outcome(true, mapper.writeValueAsString(answer.get("components")), answer);
+	}
+
+	/**
+	 * Describes one component in full: its guide, with worked examples, its
+	 * configuration and its AWS services.
+	 *
+	 * @param name Name of the component, as listed.
+	 * @return {@link Outcome}, with the <code>component</code>.
+	 * @throws Exception If fails to run Maven.
+	 */
+	@SuppressWarnings("unchecked")
+	public Outcome describeComponent(String name) throws Exception {
+		if ((name == null) || name.isBlank()) {
+			return new Outcome(false, "Give the component's name, as listed", Map.of(STATUS, "not_found"));
+		}
+		Map<String, Object> answer = this.catalogue(List.of("-Dofficebuild.name=" + name));
+		if (!"described".equals(answer.get(STATUS))) {
+			return new Outcome(false, String.valueOf(answer.get("message")), answer);
+		}
+		Map<String, Object> component = (Map<String, Object>) answer.get("component");
+		StringBuilder message = new StringBuilder(String.valueOf(component.get("guide")).trim());
+		message.append("\n\n## Configuration\n\n");
+		List<Object> configuration = (List<Object>) component.getOrDefault("configuration", List.of());
+		if (configuration.isEmpty()) {
+			message.append("None.\n");
+		}
+		for (Object setting : configuration) {
+			Map<String, Object> property = (Map<String, Object>) setting;
+			message.append("* `").append(property.get("property")).append("`: ").append(property.get("description"))
+					.append('\n');
+		}
+		message.append("\n## AWS services\n\n");
+		for (Object service : (List<Object>) component.getOrDefault("services", List.of())) {
+			Map<String, Object> used = (Map<String, Object>) service;
+			message.append("* ").append(used.get("service")).append(": ").append(used.get("resources")).append('\n');
+		}
+		message.append('\n').append(switch (String.valueOf(component.get("used"))) {
+		case "direct" -> "The application already uses it, so never add it again.";
+		case "through" -> "The application has it through " + component.get("through")
+				+ ", but it is not yet added in the code. Add it to use it.";
+		default -> "The application does not use it yet.";
+		});
+		return new Outcome(true, message.toString(), answer);
+	}
+
+	/**
+	 * Adds a component to the application's <code>pom.xml</code>. It is then
+	 * added to the code as its guide says.
+	 *
+	 * @param name Name of the component, as listed.
+	 * @return {@link Outcome}: <code>added</code> or <code>already_added</code>.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome addComponent(String name) throws Exception {
+		if ((name == null) || name.isBlank()) {
+			return new Outcome(false, "Give the component's name, as listed", Map.of(STATUS, "not_found"));
+		}
+		Map<String, Object> answer = this.catalogue(List.of("-Dofficebuild.name=" + name, PLUGIN + ":add"));
+		Object status = answer.get(STATUS);
+		if ("added".equals(status)) {
+			return new Outcome(true, "Added " + answer.get("name") + " to " + answer.get("pom")
+					+ ". Now add it to the code as its guide says", answer);
+		} else if ("already_added".equals(status)) {
+			return new Outcome(true, answer.get("name") + " is already in " + answer.get("pom"), answer);
+		}
+		return new Outcome(false, String.valueOf(answer.get("message")), answer);
+	}
+
+	/**
+	 * Runs a goal of the catalogue, <code>officebuild:catalogue</code> unless the
+	 * arguments name another, and reads its answer.
+	 */
+	private Map<String, Object> catalogue(List<String> arguments) throws Exception {
+		Project project = Project.find(this.folder);
+		List<String> command = new ArrayList<>(List.of("-B", "-pl", project.getModule()));
+		command.addAll(arguments);
+		if (command.stream().noneMatch((argument) -> argument.startsWith(PLUGIN + ":"))) {
+			command.add(PLUGIN + ":catalogue");
+		}
+		Run run = this.run(project, command, Map.of(), (message) -> {
+		});
+		Map<String, Object> answer = null;
+		for (String line : run.lines) {
+			int index = line.indexOf(CATALOGUE_ANSWER);
+			if (index >= 0) {
+				@SuppressWarnings("unchecked")
+				Map<String, Object> read = mapper.readValue(line.substring(index + CATALOGUE_ANSWER.length()),
+						Map.class);
+				answer = read;
+			}
+		}
+		if (answer == null) {
+			Outcome failure = run.failure("Failed to gather the components");
+			Map<String, Object> details = new LinkedHashMap<>(failure.getDetails());
+			details.put(STATUS, "not_gathered");
+			details.put("message", failure.getMessage());
+			return details;
+		}
+		return answer;
 	}
 
 	/**

@@ -293,6 +293,63 @@ public class OfficeBuildToolsTest {
 		assertEquals("The application has not been run. Run it first", outcome.getMessage());
 	}
 
+	@Test
+	public void listComponents() throws Exception {
+		RecordedMaven maven = new RecordedMaven().answer(0, "[INFO] OFFICEBUILD_CATALOGUE {\"status\":\"listed\","
+				+ "\"components\":[{\"name\":\"hosting\",\"used\":\"direct\"}]}");
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords).listComponents();
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals("[{\"name\":\"hosting\",\"used\":\"direct\"}]", outcome.getMessage());
+		assertEquals(List.of("-B", "-pl", "app", OfficeBuildTools.PLUGIN + ":catalogue"), maven.arguments.get(0));
+	}
+
+	@Test
+	public void describeComponent() throws Exception {
+		RecordedMaven maven = new RecordedMaven().answer(0, "[INFO] OFFICEBUILD_CATALOGUE {\"status\":\"described\","
+				+ "\"component\":{\"name\":\"key-value-store\",\"guide\":\"# Key value store\\n\","
+				+ "\"configuration\":[{\"property\":\"officecloud.dynamodb.table\",\"description\":\"The table\"}],"
+				+ "\"services\":[{\"service\":\"Amazon DynamoDB\",\"resources\":[\"AWS::DynamoDB::Table\"]}],"
+				+ "\"used\":\"through\",\"through\":\"authentication\"}}");
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords)
+				.describeComponent("key-value-store");
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals("# Key value store\n\n## Configuration\n\n* `officecloud.dynamodb.table`: The table\n"
+				+ "\n## AWS services\n\n* Amazon DynamoDB: [AWS::DynamoDB::Table]\n"
+				+ "\nThe application has it through authentication, but it is not yet added in the code. Add it to use it.",
+				outcome.getMessage());
+		assertEquals(List.of("-B", "-pl", "app", "-Dofficebuild.name=key-value-store",
+				OfficeBuildTools.PLUGIN + ":catalogue"), maven.arguments.get(0));
+	}
+
+	@Test
+	public void addComponent() throws Exception {
+		RecordedMaven maven = new RecordedMaven()
+				.answer(0, "[INFO] OFFICEBUILD_CATALOGUE {\"status\":\"added\",\"name\":\"storage\",\"pom\":\"app/pom.xml\"}")
+				.answer(0, "[INFO] OFFICEBUILD_CATALOGUE {\"status\":\"already_added\",\"name\":\"storage\",\"pom\":\"app/pom.xml\"}")
+				.answer(1, "[INFO] OFFICEBUILD_CATALOGUE {\"status\":\"not_found\",\"message\":\"No component is named files\"}")
+				.answer(1, "[ERROR] Could not resolve net.officefloor.build:platform");
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+
+		OfficeBuildTools.Outcome added = tools.addComponent("storage");
+		assertTrue(added.isSuccess());
+		assertEquals("Added storage to app/pom.xml. Now add it to the code as its guide says", added.getMessage());
+		assertEquals(List.of("-B", "-pl", "app", "-Dofficebuild.name=storage", OfficeBuildTools.PLUGIN + ":add"),
+				maven.arguments.get(0));
+
+		OfficeBuildTools.Outcome again = tools.addComponent("storage");
+		assertTrue(again.isSuccess());
+		assertEquals("already_added", again.getDetails().get("status"));
+
+		OfficeBuildTools.Outcome unknown = tools.addComponent("files");
+		assertFalse(unknown.isSuccess());
+		assertEquals("not_found", unknown.getDetails().get("status"));
+
+		OfficeBuildTools.Outcome failed = tools.addComponent("storage");
+		assertFalse(failed.isSuccess());
+		assertEquals("not_gathered", failed.getDetails().get("status"));
+		assertTrue(failed.getMessage().contains("Could not resolve"), failed.getMessage());
+	}
+
 	@TempDir
 	Path folder;
 

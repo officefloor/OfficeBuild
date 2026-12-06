@@ -375,6 +375,27 @@ public class OfficeBuildMcp {
 						(arguments, asker, progress, exchange) -> tools.usage(string(arguments.get("query")),
 								(arguments.get("days") instanceof Number) ? ((Number) arguments.get("days")).intValue()
 										: null)),
+				tool(json, "list_components", "List the components",
+						"Lists the components the application can be made from, such as sign in, storing data, files and email."
+								+ " Use a component rather than writing your own, as each is tested, runs locally and deploys to AWS."
+								+ " Each has its name, summary, when to use it, the AWS services it uses, whether it is from the platform,"
+								+ " and whether the application already uses it: used is direct, through another named in through, or no."
+								+ " Never add one used directly again.",
+						"{\"type\":\"object\",\"properties\":{}}",
+						(arguments, asker, progress, exchange) -> tools.listComponents()),
+				tool(json, "describe_component", "Describe a component",
+						"Gives one component's guide, with worked examples and rules to follow, its configuration and its AWS services."
+								+ " Read it before using the component, including one already used.",
+						"{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{"
+								+ "\"name\":{\"type\":\"string\",\"description\":\"Name of the component, as listed\"}}}",
+						(arguments, asker, progress, exchange) -> tools.describeComponent(string(arguments.get("name")))),
+				tool(json, "add_component", "Add a component",
+						"Adds a component to the application's pom.xml, without a version, as the platform manages it."
+								+ " Then add it to the code as its guide says. Gives a fixed status: added or already_added,"
+								+ " or not_found, not_gathered or not_added with a message.",
+						"{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{"
+								+ "\"name\":{\"type\":\"string\",\"description\":\"Name of the component, as listed\"}}}",
+						(arguments, asker, progress, exchange) -> tools.addComponent(string(arguments.get("name")))),
 				tool(json, "deploy", "Deploy to AWS",
 						"Deploys the application to AWS, building it first, and gives its address. With an administrator, also"
 								+ " makes the application's first administrator while it has none: the person types its password"

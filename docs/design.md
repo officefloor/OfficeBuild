@@ -133,16 +133,18 @@ Their components join the catalogue, marked as not from the platform. These are 
 
 The catalogue is gathered by a goal of OfficeBuild's Maven plugin, `officebuild:catalogue`.
 
-1. Find the BOMs the application imports: the platform, the BOMs it imports in turn, and any others.
-2. Resolve the components in each BOM's `dependencyManagement`.
-3. Download each component's jar into the local Maven repository.
+1. Find the BOMs the application imports: the platform, the BOMs it imports in turn, and any others. Only their poms are read.
+2. Take the jars each BOM manages itself, not those of the BOMs it imports, from each BOM with the property `officecloud.catalogue` set to `true`. OfficeCloud's BOM sets it. A BOM of components from others sets it too. So the BOMs of libraries, such as the AWS SDK's with its hundreds of jars, are never downloaded.
+3. Download each of those jars into the local Maven repository.
 4. Read the description from each jar. Skip any jar without one.
-5. Put them together into one catalogue, each entry naming its BOM, coordinates and version, and whether it is from the platform.
-6. Keep the result in `target/officebuild/catalogue.json`, gathered again only when the BOM versions change.
-7. Mark what the application already uses, from its dependency tree, matched by each entry's coordinates. A component is `direct` when the application's `pom.xml` names it, or names what brought it in when it came with another, such as the key value store with sign in, which keeps its sessions there. This is worked out on each call, as the tree changes with each component added.
+5. Put them together into one catalogue, each entry naming its BOM, coordinates and version, and whether it is from the platform, being reached through the platform BOM. Two components of one name fail, naming both.
+6. Keep the result in `target/officebuild/catalogue.json`, gathered again only when the BOMs change. A BOM version ending `-SNAPSHOT` is gathered again each time, as a component built locally may have changed.
+7. Mark what the application already uses, from its dependency tree, matched by each entry's coordinates, leaving out what only its tests use. Each is `used`: `direct` when the application's `pom.xml` names it, `through` when it came with another, named in `through`, such as the key value store with sign in, which keeps its sessions there, or `no`. This is worked out on each call, as the tree changes with each component added.
 
 So the AI sees hosting, `officecloud_lambda`, as already used, as every application has it from the template, and never adds a component twice.
 A component brought in by another is on the class path, but not yet added in `Application.java`. The AI adds it as its guide says, which also names it in `pom.xml`.
+
+As built: `officebuild:catalogue` lists the components, and with `-Dofficebuild.name=<name>` gives one in full, its guide, configuration and services. `officebuild:add -Dofficebuild.name=<name>` adds one to the module's `pom.xml`, as the last of its dependencies, keeping the rest of the file as it is. Each writes its answer as one line, `OFFICEBUILD_CATALOGUE` and its JSON, with a fixed status: `listed`, `described`, `added` or `already_added`, or `not_found`, `not_gathered` or `not_added` with a message. The walk is `Catalogue`, tested without Maven, and `CatalogueTemplateTest` lists, describes and adds in an application seeded from the real template. Listing takes about 5 seconds.
 
 The catalogue always follows the application's own versions, so each description matches the code the application builds with.
 Before an application exists, the goal gathers the catalogue of the platform at its own version.
@@ -166,8 +168,10 @@ Each tool runs OfficeBuild's Maven goals, such as `officebuild:catalogue`, so th
 | --- | --- |
 | `create_application` | Starts a new application from the template, importing the platform BOM at the version of the OfficeBuild running |
 | `list_components` | Lists every component: name, summary, when to use it, its services, whether it is from the platform, and whether the application already uses it, directly or through another |
-| `describe_component` | Gives one component's full guide and configuration |
-| `add_component` | Adds the component as a dependency, without a version as its BOM manages it. Answers `ALREADY_ADDED` when `pom.xml` already names it |
+| `describe_component` | Gives one component's full guide, configuration and services, and whether the application uses it |
+| `add_component` | Adds the component as a dependency, without a version as its BOM manages it. Answers `already_added` when `pom.xml` already names it |
+
+As built: `list_components`, `describe_component` and `add_component`. The template's `AGENTS.md` tells the AI to use a component rather than write its own. An application is created by `Seeding`, which OfficeAssistant runs, rather than by a tool, and `check_upgrades` waits until there is a published version to upgrade from.
 | `check_upgrades` | Says whether the OfficeBuild running has a newer platform than the application names, and names newer releases of the other BOMs the application imports |
 
 ### Trust

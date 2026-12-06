@@ -31,7 +31,7 @@ public class OfficeBuildMcpHttpTest {
 						.build()) {
 			client.initialize();
 			List<String> names = client.listTools().tools().stream().map(McpSchema.Tool::name).toList();
-			assertEquals(List.of("build", "run", "stop", "usage", "deploy", "destroy", "add_user", "check"), names);
+			assertEquals(List.of("build", "run", "stop", "usage", "list_components", "describe_component", "add_component", "deploy", "destroy", "add_user", "check"), names);
 		}
 	}
 
