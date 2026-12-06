@@ -59,6 +59,7 @@ OfficeCloud's Maven plugin writes the `services` into the description while the 
 
 **Checked at release.** The component's own build checks the description exists, is valid, and that the guide's examples compile, as tests.
 A release fails without it. This check lives in OfficeCloud's Maven plugin, as OfficeCloud never depends on OfficeBuild.
+As built: the goal `officecloud:description`. The guide shows code with Doxia's snippet macro, as OfficeFloor's tutorials do, taken from the component's example application, which the goal compiles as an application's build does. The services are worked out from what it describes. See item 10 of OfficeCloud's `docs/module-contract.md`.
 
 A jar with no description is a library, not a component. The catalogue leaves it out.
 
