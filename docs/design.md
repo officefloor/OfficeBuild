@@ -274,6 +274,15 @@ Given `before`, a commit, `check` runs the tests as they are now against that co
 
 `check` runs it once every test passes, answering `quality_failed` with the problems. Given `quality` false, it leaves it out, as OfficeAssistant's tests stage does, the prototype's code being made clean only in the next stage. `build` never runs it, so prototyping stays quick. Java formatting is left out, as no formatter for the tab style has an Apache licence.
 
+### Security tools
+
+With the quality, `check` runs the security tools that are not AI, answering `security`: `scanned` with its `findings`, or `not_scanned`. Each finding gives its source, rule, file, line, severity, `critical`, `high`, `medium` or `low`, and a plain message, never the secret itself. It never fails the check: which severities must be fixed is decided by what checks, such as OfficeAssistant's release.
+
+* **Secrets.** `SecretScan` looks through every file Git keeps or would keep for private keys and the keys and tokens of AWS, GitHub, Stripe, Slack, Anthropic and Google, each `critical` or `high`, and for a value named like a secret, `medium`, as it may well be none. The seed data and the tests' copy of it are left out, as they are never deployed.
+* **Static security rules** are part of the quality's rules, so a breach fails as `quality_failed`: PMD's security rules for the back end, and for the front end no code built from text, no `javascript:` address, and no HTML set from what a person enters, as React escapes all else.
+
+`officebuild:security` runs them, writing one line, `OFFICEBUILD_SECURITY` and its JSON.
+
 ### Coverage
 
 Given `since`, a commit, `check` measures how much of the change the tests run: of the lines holding code that were added or changed since then, how many the tests ran, for the back end and the front end each. It answers `coverage`, `measured` with `backEnd` and `frontEnd`, each with its `lines` and those `covered`, or `not_measured`. It is only recorded, never failing the check.

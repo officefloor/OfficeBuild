@@ -78,6 +78,18 @@ test('checks the rules of hooks', async () => {
   assert.deepEqual((await quality(folder)).problems.map((problem) => problem.rule), ['react-hooks/rules-of-hooks']);
 });
 
+test('never shows what is entered as code', async () => {
+  const folder = frontEnd({
+    'src/Note.tsx': `export function Note({ text }: { text: string }) {\n  return <div dangerouslySetInnerHTML={{ __html: text }} />;\n}\n`,
+    'src/show.ts': `export function show(element: HTMLElement, text: string) {\n  element.innerHTML = text;\n}\n`,
+    'src/Link.tsx': `export function Link() {\n  return <a href={'javascript:void(0)'}>Go</a>;\n}\n`
+  });
+  assert.deepEqual(
+    (await quality(folder)).problems.map((problem) => `${problem.file}:${problem.line} ${problem.rule}`),
+    ['src/Link.tsx:2 no-script-url', 'src/Note.tsx:2 no-restricted-syntax', 'src/show.ts:2 no-restricted-syntax']
+  );
+});
+
 test('leaves what is not the front end own code', async () => {
   const messy = 'var  a = 1\n';
   const folder = frontEnd({

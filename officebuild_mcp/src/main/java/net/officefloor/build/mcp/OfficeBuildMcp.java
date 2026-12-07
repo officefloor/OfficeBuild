@@ -224,6 +224,8 @@ public class OfficeBuildMcp {
 						+ " Use after each change, before trying or deploying it."
 						+ " Gives a fixed status: checked, check_failed with a message, or quality_failed when the tests"
 						+ " passed but the quality of the code did not. Given quality false, the quality is not checked."
+						+ " With the quality, it also runs security tools, answering security: their findings, each with"
+						+ " its severity, and never holding a secret."
 						+ " Given since, a commit, it also measures how many of the lines changed since then the tests ran,"
 						+ " for the back end and the front end each, as coverage."
 						+ " Given before, a commit, it checks the tests as they are now against that commit's code instead,"

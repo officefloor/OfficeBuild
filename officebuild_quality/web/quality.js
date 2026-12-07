@@ -58,6 +58,19 @@ export const RULES = tseslint.config(
       'no-eval': 'error',
       'no-implied-eval': 'error',
       'no-new-func': 'error',
+      // Security: what is shown is never run as code, as React escapes all else
+      'no-script-url': 'error',
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "JSXAttribute[name.name='dangerouslySetInnerHTML']",
+          message: 'Show text, never HTML, so nothing a person enters is run as code in another person\'s page.'
+        },
+        {
+          selector: "MemberExpression[property.name=/^(innerHTML|outerHTML)$/]",
+          message: 'Set textContent, never HTML, so nothing a person enters is run as code in another person\'s page.'
+        }
+      ],
       'no-var': 'error',
       'prefer-const': 'error',
       // Type errors are fixed, never hidden

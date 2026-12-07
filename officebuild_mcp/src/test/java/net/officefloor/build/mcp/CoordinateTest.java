@@ -44,6 +44,11 @@ public class CoordinateTest {
 	 */
 	private final List<String> qualityProblems = new ArrayList<>();
 
+	/**
+	 * What the security tools answer.
+	 */
+	private String securityAnswer = "{\"status\":\"scanned\",\"findings\":[]}";
+
 	private final List<Map<String, String>> mavenEnvironments = new ArrayList<>();
 
 	private final List<String> progress = new ArrayList<>();
@@ -83,6 +88,10 @@ public class CoordinateTest {
 			if (arguments.contains(OfficeBuildTools.PLUGIN + ":coverage")) {
 				output.accept("[INFO] OFFICEBUILD_COVERAGE {\"status\":\"measured\",\"backEnd\":{\"lines\":10,"
 						+ "\"covered\":8},\"frontEnd\":{\"lines\":4,\"covered\":1}}");
+				return 0;
+			}
+			if (arguments.contains(OfficeBuildTools.PLUGIN + ":security")) {
+				output.accept("[INFO] OFFICEBUILD_SECURITY " + this.securityAnswer);
 				return 0;
 			}
 			if (arguments.contains(OfficeBuildTools.PLUGIN + ":quality")) {
@@ -129,13 +138,15 @@ public class CoordinateTest {
 				this.progress::add);
 		assertTrue(outcome.isSuccess(), outcome.getMessage());
 		assertEquals("Checked shop: built and tested web, the back end, and checked the quality of the code."
-				+ " Everything passed.", outcome.getMessage());
+				+ " Everything passed. The security tools found nothing.", outcome.getMessage());
 		assertEquals("checked", outcome.getDetails().get("status"));
+		assertEquals(Map.of("status", "scanned", "findings", List.of()), outcome.getDetails().get("security"));
 
 		// The component built then tested, before the back end built and tested, then the quality of the code
 		assertEquals(List.of(ComponentServer.BUILD_TOOL, ComponentServer.TEST_TOOL), calls());
-		assertEquals(List.of(List.of("-B", "install"), List.of("-B", "--fail-at-end", OfficeBuildTools.PLUGIN + ":quality")),
-				this.mavenRuns, "Back end with its tests, then the quality of the code");
+		assertEquals(List.of(List.of("-B", "install"), List.of("-B", "--fail-at-end", OfficeBuildTools.PLUGIN + ":quality"),
+				List.of("-B", OfficeBuildTools.PLUGIN + ":security")), this.mavenRuns,
+				"Back end with its tests, then the quality of the code, then the security tools");
 		assertTrue(this.progress.contains("web: working on " + ComponentServer.BUILD_TOOL), this.progress.toString());
 	}
 
@@ -184,7 +195,7 @@ public class CoordinateTest {
 				this.progress::add);
 		assertTrue(outcome.isSuccess(), outcome.getMessage());
 		assertEquals("Checked shop: built and tested web, the back end, and checked the quality of the code."
-				+ " Everything passed. The tests ran 8 of 10 of the back end's changed lines, and 1 of 4 of the front"
+				+ " Everything passed. The security tools found nothing. The tests ran 8 of 10 of the back end's changed lines, and 1 of 4 of the front"
 				+ " end's.", outcome.getMessage());
 		assertEquals(Map.of("status", "measured", "backEnd", Map.of("lines", 10, "covered", 8), "frontEnd",
 				Map.of("lines", 4, "covered", 1)), outcome.getDetails().get("coverage"));
@@ -193,15 +204,35 @@ public class CoordinateTest {
 		// The tests measured, then the change's lines worked out from them
 		assertEquals(List.of(List.of("-B", "install"),
 				List.of("-B", "--fail-at-end", OfficeBuildTools.PLUGIN + ":quality"),
+				List.of("-B", OfficeBuildTools.PLUGIN + ":security"),
 				List.of("-B", OfficeBuildTools.PLUGIN + ":coverage", "-Dofficebuild.since=abc123")), this.mavenRuns);
 		Map<String, String> measuring = Map.of("OFFICEBUILD_COVERAGE", measures.toAbsolutePath().toString());
-		assertEquals(List.of(measuring, Map.of(), measuring), this.mavenEnvironments);
+		assertEquals(List.of(measuring, Map.of(), Map.of(), measuring), this.mavenEnvironments);
 
 		// Only a commit
 		OfficeBuildTools.Outcome refused = tools(List.of(this.web), List.of()).check(true, "--output=x", Map.of(),
 				null, this.progress::add);
 		assertFalse(refused.isSuccess());
-		assertEquals(3, this.mavenRuns.size(), "Nothing run");
+		assertEquals(4, this.mavenRuns.size(), "Nothing run");
+	}
+
+	@Test
+	public void checkAnswersWhatTheSecurityToolsFound() throws Exception {
+		this.securityAnswer = "{\"status\":\"scanned\",\"findings\":[{\"source\":\"secrets\",\"rule\":"
+				+ "\"aws_access_key\",\"file\":\"app/Keys.java\",\"line\":2,\"severity\":\"critical\","
+				+ "\"message\":\"An AWS access key is in the code\"}]}";
+		OfficeBuildTools.Outcome outcome = tools(List.of(this.web), List.of()).check(Map.of(), null,
+				this.progress::add);
+		assertTrue(outcome.isSuccess(), "Which must be fixed is decided by what checks");
+		assertTrue(outcome.getMessage().endsWith(" The security tools found 1 issues:\ncritical app/Keys.java:2 An AWS"
+				+ " access key is in the code"), outcome.getMessage());
+		assertTrue(this.progress.contains("Looking for security issues with tools"), this.progress.toString());
+
+		// Could not run
+		this.securityAnswer = "nothing";
+		outcome = tools(List.of(this.web), List.of()).check(Map.of(), null, this.progress::add);
+		assertEquals(Map.of("status", "not_scanned", "message", "The security tools could not run"),
+				outcome.getDetails().get("security"));
 	}
 
 	@Test

@@ -95,6 +95,16 @@ public class OfficeBuildTools {
 	static final String COVERAGE_ANSWER = "OFFICEBUILD_COVERAGE ";
 
 	/**
+	 * Start of the line answering what the security tools found.
+	 */
+	static final String SECURITY_ANSWER = "OFFICEBUILD_SECURITY ";
+
+	/**
+	 * Most of the security tools' findings given in the message.
+	 */
+	static final int MOST_FINDINGS = 10;
+
+	/**
 	 * Environment variable naming the folder what the tests run is measured
 	 * into, as <code>Coverage.FOLDER</code>.
 	 */
@@ -814,11 +824,16 @@ public class OfficeBuildTools {
 		details.put(STATUS, CHECKED);
 		details.put("checked", checked);
 		String measured = "";
+		if (isQuality) {
+			Map<String, Object> security = this.security(project, progress);
+			details.put("security", security);
+			measured += found(security);
+		}
 		if (since != null) {
 			Map<String, Object> coverage = this.coverage(project, since, environment, progress);
 			details.put("coverage", coverage);
 			if ("measured".equals(coverage.get(STATUS))) {
-				measured = " The tests ran " + figure(coverage.get("backEnd")) + " of the back end's changed lines, and "
+				measured += " The tests ran " + figure(coverage.get("backEnd")) + " of the back end's changed lines, and "
 						+ figure(coverage.get("frontEnd")) + " of the front end's.";
 			}
 		}
@@ -837,12 +852,62 @@ public class OfficeBuildTools {
 		for (String line : run.lines) {
 			int index = line.indexOf(COVERAGE_ANSWER);
 			if (index >= 0) {
-				@SuppressWarnings("unchecked")
-				Map<String, Object> read = mapper.readValue(line.substring(index + COVERAGE_ANSWER.length()), Map.class);
-				return read;
+				try {
+					@SuppressWarnings("unchecked")
+					Map<String, Object> read = mapper.readValue(line.substring(index + COVERAGE_ANSWER.length()), Map.class);
+					return read;
+				} catch (RuntimeException ex) {
+					break;
+				}
 			}
 		}
 		return Map.of(STATUS, "not_measured", "message", "What the tests ran could not be worked out");
+	}
+
+	/**
+	 * Runs the security tools that are not AI, answering their findings, each
+	 * with its severity, never failing the check, as which must be fixed is
+	 * decided by what checks.
+	 */
+	private Map<String, Object> security(Project project, Consumer<String> progress) throws Exception {
+		progress.accept("Looking for security issues with tools");
+		Run run = this.run(project, List.of("-B", PLUGIN + ":security"), Map.of(), progress);
+		for (String line : run.lines) {
+			int index = line.indexOf(SECURITY_ANSWER);
+			if (index >= 0) {
+				try {
+					@SuppressWarnings("unchecked")
+					Map<String, Object> read = mapper.readValue(line.substring(index + SECURITY_ANSWER.length()), Map.class);
+					return read;
+				} catch (RuntimeException ex) {
+					break;
+				}
+			}
+		}
+		return Map.of(STATUS, "not_scanned", "message", "The security tools could not run");
+	}
+
+	/**
+	 * What the security tools found, in plain words, given the AI to fix.
+	 */
+	private static String found(Map<String, Object> security) {
+		if (!(security.get("findings") instanceof List<?> findings)) {
+			return " The security tools could not run.";
+		}
+		if (findings.isEmpty()) {
+			return " The security tools found nothing.";
+		}
+		StringBuilder found = new StringBuilder(" The security tools found " + findings.size() + " issues:");
+		for (Object finding : findings.subList(0, Math.min(MOST_FINDINGS, findings.size()))) {
+			if (finding instanceof Map<?, ?> each) {
+				found.append("\n").append(each.get("severity")).append(" ").append(each.get("file")).append(":")
+						.append(each.get("line")).append(" ").append(each.get("message"));
+			}
+		}
+		if (findings.size() > MOST_FINDINGS) {
+			found.append("\nAnd ").append(findings.size() - MOST_FINDINGS).append(" more");
+		}
+		return found.toString();
 	}
 
 	private static String figure(Object figure) {
