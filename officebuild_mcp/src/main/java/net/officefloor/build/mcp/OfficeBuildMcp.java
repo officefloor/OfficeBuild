@@ -234,11 +234,39 @@ public class OfficeBuildMcp {
 		List<SyncToolSpecification> specifications = new ArrayList<>(specifications(tools, json));
 		if (!tools.isPrototyping()) {
 			specifications.add(check(tools, json));
+			specifications.add(request(tools, json));
 		}
 		for (ComponentServer component : components) {
 			specifications.addAll(passThrough(component));
 		}
 		return specifications;
+	}
+
+	/**
+	 * Describes the <code>request</code> tool, offered only while releasing, to
+	 * attack the application running locally.
+	 */
+	private static SyncToolSpecification request(OfficeBuildTools tools, McpJsonMapper json) {
+		return tool(json, "request", "Send a request to the application",
+				"Sends one request to the application run started on this computer, and nowhere else, to attack it"
+						+ " as a person trying to break in would. Give as: signed_out, or the name of a seed user in"
+						+ " seed/users, who is signed in for you and keeps their session, to attack the endpoints with"
+						+ " that user's session. To attack the sign in itself, send to it as signed_out, with the names"
+						+ " and passwords in seed/users. Each request the application answers is recorded with who made"
+						+ " it. A body is sent with its SHA 256 in x-amz-content-sha256, as the application needs,"
+						+ " unless you give that header yourself. Gives a fixed status: answered with the answer's code,"
+						+ " headers and body, the values of cookies it sets kept for you, or not_running, not_allowed,"
+						+ " unknown_user, no_sign_in, not_signed_in or failed, with a message.",
+				"{\"type\":\"object\",\"required\":[\"path\",\"as\"],\"properties\":{"
+						+ "\"method\":{\"type\":\"string\",\"enum\":[\"GET\",\"POST\",\"PUT\",\"PATCH\",\"DELETE\",\"HEAD\",\"OPTIONS\"],"
+						+ "\"description\":\"Method. Default GET\"},"
+						+ "\"path\":{\"type\":\"string\",\"description\":\"Path, with any query, such as /api/orders/1?full=true\"},"
+						+ "\"headers\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"},\"description\":\"Headers\"},"
+						+ "\"body\":{\"type\":\"string\",\"description\":\"Body, such as JSON\"},"
+						+ "\"as\":{\"type\":\"string\",\"description\":\"signed_out, or a seed user's name\"}}}",
+				(arguments, asker, progress, exchange) -> tools.request(string(arguments.get("method")),
+						string(arguments.get("path")), strings(arguments.get("headers")), string(arguments.get("body")),
+						string(arguments.get("as"))));
 	}
 
 	/**

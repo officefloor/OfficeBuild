@@ -444,15 +444,28 @@ public class Deployer {
 
 		private final List<SessionLookup> sessionLookups;
 
+		private final List<String> signIns;
+
 		private final AfterDeploymentContext context;
 
 		private LocalResult(Function function, boolean isFrontEnd, List<String> functionPaths,
-				List<SessionLookup> sessionLookups, AfterDeploymentContext context) {
+				List<SessionLookup> sessionLookups, List<String> signIns, AfterDeploymentContext context) {
 			this.function = function;
 			this.isFrontEnd = isFrontEnd;
 			this.functionPaths = functionPaths;
 			this.sessionLookups = sessionLookups;
+			this.signIns = signIns;
 			this.context = context;
+		}
+
+		/**
+		 * Obtains the paths of the endpoints signing a person in with a user name
+		 * and password, as the application's parts describe them.
+		 *
+		 * @return Paths, such as <code>/api/auth/login</code>.
+		 */
+		public List<String> getSignIns() {
+			return this.signIns;
 		}
 
 		/**
@@ -639,7 +652,8 @@ public class Deployer {
 			function = new LocalResult.Function(found.handler, Map.copyOf(environment), logGroup);
 		}
 		this.configuration.progress.accept("Deployed " + this.configuration.application + " to run locally");
-		return new LocalResult(function, isFrontEnd, List.copyOf(functionPaths), manifest.sessionLookups, context);
+		return new LocalResult(function, isFrontEnd, List.copyOf(functionPaths), manifest.sessionLookups,
+				manifest.signIns.stream().map(net.officefloor.cloud.cloudformation.SignIn::getPath).toList(), context);
 	}
 
 	/**

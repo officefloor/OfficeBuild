@@ -13,6 +13,7 @@ import net.officefloor.cloud.cloudformation.ApplicationAssembly;
 import net.officefloor.cloud.cloudformation.CloudFormationTemplate;
 import net.officefloor.cloud.cloudformation.Seed;
 import net.officefloor.cloud.cloudformation.SessionLookup;
+import net.officefloor.cloud.cloudformation.SignIn;
 import net.officefloor.cloud.cloudformation.Upload;
 import tools.jackson.databind.ObjectMapper;
 
@@ -105,6 +106,11 @@ class Manifest {
 	final List<SessionLookup> sessionLookups;
 
 	/**
+	 * Where a person signs in with a user name and password, when run locally.
+	 */
+	final List<SignIn> signIns;
+
+	/**
 	 * Reads the deployment.
 	 *
 	 * @param directory Directory the key command wrote to.
@@ -188,6 +194,11 @@ class Manifest {
 			lookups.add(SessionLookup.load((Map<String, Object>) item, null));
 		}
 		this.sessionLookups = List.copyOf(lookups);
+		List<SignIn> signIns = new ArrayList<>();
+		for (Object item : (List<Object>) manifest.getOrDefault("SignIns", List.of())) {
+			signIns.add(SignIn.load((Map<String, Object>) item, null));
+		}
+		this.signIns = List.copyOf(signIns);
 	}
 
 	/**

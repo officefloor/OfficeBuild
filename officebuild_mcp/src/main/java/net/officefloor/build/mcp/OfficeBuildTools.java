@@ -274,6 +274,11 @@ public class OfficeBuildTools {
 	private final java.util.concurrent.atomic.AtomicReference<Maven.Started> running = new java.util.concurrent.atomic.AtomicReference<>();
 
 	/**
+	 * Sends requests to the application running, for attacking it.
+	 */
+	private final Requester requester = new Requester();
+
+	/**
 	 * Number of the latest run. Stopping moves it on, so a run still starting
 	 * sees it was stopped.
 	 */
@@ -530,7 +535,40 @@ public class OfficeBuildTools {
 			}
 			return new Outcome(false, String.valueOf(details.get("message")), details);
 		}
+		Object certificate = details.get("certificate");
+		try {
+			this.requester.started(String.valueOf(details.get("address")),
+					(certificate == null) ? null : Path.of(String.valueOf(certificate)));
+		} catch (Exception ex) {
+			this.requester.stopped(); // running, though not to be attacked
+		}
 		return new Outcome(true, project.getApplication() + " is running at " + details.get("address"), details);
+	}
+
+	/**
+	 * Sends a request to the application running, and nowhere else, as
+	 * {@link Requester#SIGNED_OUT} or a seed user, whom it signs in, for attacking
+	 * it before a release. The application records each request it answers.
+	 *
+	 * @param method  Method.
+	 * @param path    Path, with any query.
+	 * @param headers Headers. May be <code>null</code>.
+	 * @param body    Body. May be <code>null</code>.
+	 * @param as      Who sends it: {@link Requester#SIGNED_OUT} or a seed user's
+	 *                name.
+	 * @return {@link Outcome}, with the fixed <code>status</code>:
+	 *         <code>answered</code> with the answer's <code>code</code>,
+	 *         <code>headers</code> and <code>body</code>, or
+	 *         <code>not_running</code>, <code>not_allowed</code>,
+	 *         <code>unknown_user</code>, <code>no_sign_in</code>,
+	 *         <code>not_signed_in</code> or <code>failed</code>.
+	 */
+	public Outcome request(String method, String path, Map<String, String> headers, String body, String as) {
+		if (!this.isRunning()) {
+			this.requester.stopped();
+		}
+		Requester.Answer answer = this.requester.request(this.folder, method, path, headers, body, as);
+		return new Outcome(answer.isAnswered(), answer.message(), answer.details());
 	}
 
 	/**
@@ -545,6 +583,7 @@ public class OfficeBuildTools {
 			this.runs.incrementAndGet(); // a run still starting stops once built
 			stopping = this.running.getAndSet(null);
 		}
+		this.requester.stopped();
 		if (stopping == null) {
 			return new Outcome(true, "The application was not running", Map.of(STATUS, "stopped"));
 		}

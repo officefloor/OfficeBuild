@@ -309,7 +309,8 @@ public class LocalRun implements AutoCloseable {
 
 	/**
 	 * File describing the last run of the application, so others find it: its
-	 * <code>address</code>, <code>logGroup</code> and <code>emulatorPort</code>.
+	 * <code>address</code>, <code>logGroup</code>, <code>emulatorPort</code>,
+	 * and <code>signIns</code>, the paths where a seed user signs in.
 	 * Kept once it stops, as the emulator keeps its log group, so what the
 	 * person did can be asked while the application is stopped, such as while
 	 * it is changed.
@@ -466,6 +467,7 @@ public class LocalRun implements AutoCloseable {
 			if (described.getLogGroup() != null) {
 				running.put("logGroup", described.getLogGroup());
 			}
+			running.put("signIns", deployed.getSignIns());
 			Files.writeString(config.work.resolve(RUN_FILE),
 					new tools.jackson.databind.ObjectMapper().writeValueAsString(running));
 		} catch (Exception ex) {
