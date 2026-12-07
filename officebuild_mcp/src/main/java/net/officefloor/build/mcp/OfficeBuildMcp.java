@@ -101,20 +101,8 @@ public class OfficeBuildMcp {
 
 		// The MCP servers of the application's components, coordinated
 		McpJsonMapper json = jsonMapper();
-		List<ComponentServer> components = new ArrayList<>();
 		List<String> problems = new ArrayList<>();
-		try {
-			for (Components.Component component : Components.read(folder)) {
-				try {
-					components.add(ChildServer.start(component, json));
-				} catch (Exception ex) {
-					problems.add("The MCP server of " + component.getName() + " could not be started, with "
-							+ component.getCommand() + ": " + ex.getMessage());
-				}
-			}
-		} catch (Exception ex) {
-			problems.add("Reading " + Components.SETTINGS_FILE + " failed: " + ex.getMessage());
-		}
+		List<ComponentServer> components = startComponents(folder, json, problems);
 
 		// The window where the person tries the application, which the AI sees and
 		// works, though it is no component to build
@@ -127,7 +115,8 @@ public class OfficeBuildMcp {
 						+ ex.getMessage());
 			}
 		}
-		OfficeBuildTools tools = new OfficeBuildTools(folder, Maven.installed(), passwords, components, problems);
+		OfficeBuildTools tools = new OfficeBuildTools(folder, Maven.installed(), passwords, components, problems,
+				(other, otherProblems) -> startComponents(other, json, otherProblems));
 		Runtime.getRuntime().addShutdownHook(new Thread(() -> {
 			try {
 				tools.stop(); // the application running locally stops with this server
@@ -146,6 +135,32 @@ public class OfficeBuildMcp {
 			Runtime.getRuntime().addShutdownHook(new Thread(() -> passed.forEach(ComponentServer::close)));
 			start(tools, passed, System.in, System.out);
 		}
+	}
+
+	/**
+	 * Starts the MCP servers of the components of a project.
+	 *
+	 * @param folder   Folder of the project.
+	 * @param json     {@link McpJsonMapper}.
+	 * @param problems Receives the components whose servers could not be
+	 *                 started.
+	 * @return {@link ComponentServer} instances, in the order to build them.
+	 */
+	static List<ComponentServer> startComponents(Path folder, McpJsonMapper json, List<String> problems) {
+		List<ComponentServer> components = new ArrayList<>();
+		try {
+			for (Components.Component component : Components.read(folder)) {
+				try {
+					components.add(ChildServer.start(component, json));
+				} catch (Exception ex) {
+					problems.add("The MCP server of " + component.getName() + " could not be started, with "
+							+ component.getCommand() + ": " + ex.getMessage());
+				}
+			}
+		} catch (Exception ex) {
+			problems.add("Reading " + Components.SETTINGS_FILE + " failed: " + ex.getMessage());
+		}
+		return components;
 	}
 
 	/**
@@ -205,11 +220,17 @@ public class OfficeBuildMcp {
 		specifications.add(tool(json, "check", "Check the application",
 				"Builds every component and runs every test locally, against AWS Emulator, in a fixed order, stopping at"
 						+ " the first failure. Use after each change, before trying or deploying it."
-						+ " Gives a fixed status: checked, or check_failed with a message.",
+						+ " Gives a fixed status: checked, or check_failed with a message."
+						+ " Given before, a commit, it checks the tests as they are now against that commit's code instead,"
+						+ " in a folder of its own, so shows whether they test what changed since: checked means every"
+						+ " test passed there, so they test none of it. not_checked means that code could not be made.",
 				"{\"type\":\"object\",\"properties\":{\"properties\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"},"
-						+ "\"description\":\"Build properties the application reads, given to Maven as -D\"}}}",
-				(arguments, asker, progress, exchange) -> tools.check(strings(arguments.get("properties")), exchange,
-						progress)));
+						+ "\"description\":\"Build properties the application reads, given to Maven as -D\"},"
+						+ "\"before\":{\"type\":\"string\",\"description\":\"Commit whose code to check the tests against\"}}}",
+				(arguments, asker, progress, exchange) -> (arguments.get("before") == null)
+						? tools.check(strings(arguments.get("properties")), exchange, progress)
+						: tools.checkBefore(String.valueOf(arguments.get("before")), strings(arguments.get("properties")),
+								exchange, progress)));
 		for (ComponentServer component : components) {
 			specifications.addAll(passThrough(component));
 		}

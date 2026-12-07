@@ -1,5 +1,6 @@
 package net.officefloor.build.mcp;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -104,6 +105,40 @@ public class OfficeBuildTools {
 	static final String CHECK_FAILED = "check_failed";
 
 	/**
+	 * Status of checking against earlier code when the folder to check it in
+	 * could not be made, so nothing was checked.
+	 */
+	static final String NOT_CHECKED = "not_checked";
+
+	/**
+	 * Folder of the black box tests, as the template has them, with their own
+	 * data.
+	 */
+	static final String TESTS = "tests";
+
+	/**
+	 * Form of a revision Git is given, so it is never taken as an option.
+	 */
+	private static final Pattern REVISION = Pattern.compile("[A-Za-z0-9][A-Za-z0-9_./~^-]{0,199}");
+
+	/**
+	 * Starts the MCP servers of the components of a project in a folder.
+	 */
+	@FunctionalInterface
+	public interface ComponentStarter {
+
+		/**
+		 * Starts the MCP servers of the components.
+		 *
+		 * @param folder   Folder of the project.
+		 * @param problems Receives the components whose servers could not be
+		 *                 started.
+		 * @return {@link ComponentServer} instances, in the order to build them.
+		 */
+		List<ComponentServer> start(Path folder, List<String> problems);
+	}
+
+	/**
 	 * Longest to wait for the application to start, once built.
 	 */
 	static final Duration RUN_TIMEOUT = Duration.ofMinutes(5);
@@ -200,6 +235,11 @@ public class OfficeBuildTools {
 	private final java.util.concurrent.atomic.AtomicLong runs = new java.util.concurrent.atomic.AtomicLong();
 
 	/**
+	 * {@link ComponentStarter} for a project in another folder.
+	 */
+	private final ComponentStarter starter;
+
+	/**
 	 * Held while building, so two builds of the application never overlap, such
 	 * as a run's and the AI's.
 	 */
@@ -236,6 +276,25 @@ public class OfficeBuildTools {
 	 */
 	public OfficeBuildTools(Path folder, Maven maven, PasswordPage passwords, List<ComponentServer> components,
 			List<String> problems) {
+		this(folder, maven, passwords, components, problems, (other, otherProblems) -> List.of());
+	}
+
+	/**
+	 * Instantiate, coordinating the MCP servers of the application's
+	 * components, and able to start them for a project in another folder.
+	 *
+	 * @param folder     Folder of the application's project.
+	 * @param maven      {@link Maven}.
+	 * @param passwords  {@link PasswordPage}.
+	 * @param components {@link ComponentServer} instances, in the order to build
+	 *                   them.
+	 * @param problems   Components whose servers could not be started.
+	 * @param starter    {@link ComponentStarter} for a project in another folder,
+	 *                   as when checking against earlier code.
+	 */
+	public OfficeBuildTools(Path folder, Maven maven, PasswordPage passwords, List<ComponentServer> components,
+			List<String> problems, ComponentStarter starter) {
+		this.starter = starter;
 		this.folder = folder;
 		this.maven = maven;
 		this.passwords = passwords;
@@ -629,6 +688,14 @@ public class OfficeBuildTools {
 	 */
 	public Outcome check(Map<String, String> properties, io.modelcontextprotocol.server.McpSyncServerExchange exchange,
 			Consumer<String> progress) throws Exception {
+		return this.check(properties, exchange, progress, "install");
+	}
+
+	/**
+	 * Checks the application, with the goal that builds and tests the back end.
+	 */
+	private Outcome check(Map<String, String> properties, io.modelcontextprotocol.server.McpSyncServerExchange exchange,
+			Consumer<String> progress, String goal) throws Exception {
 		Project project = Project.find(this.folder);
 		this.stopToBuild(progress);
 		List<String> checked = new ArrayList<>();
@@ -640,7 +707,7 @@ public class OfficeBuildTools {
 
 		// The back end, built and tested
 		progress.accept("Building and testing the back end");
-		List<String> arguments = new ArrayList<>(List.of("-B", "install"));
+		List<String> arguments = new ArrayList<>(List.of("-B", goal));
 		arguments.addAll(properties(properties));
 		Run run = this.run(project, arguments, Map.of(), progress);
 		if (!run.isSuccess()) {
@@ -649,6 +716,99 @@ public class OfficeBuildTools {
 		checked.add("the back end");
 		return new Outcome(true, "Checked " + project.getApplication() + ": built and tested "
 				+ String.join(", ", checked) + ". Everything passed", Map.of(STATUS, CHECKED, "checked", checked));
+	}
+
+	/**
+	 * <p>
+	 * Checks the tests as they are now against the code of an earlier commit,
+	 * so shows whether they test what changed since. Every test passing there,
+	 * <code>checked</code>, means they test nothing of it.
+	 * <p>
+	 * It is checked in a folder of its own, a Git worktree of the commit, with
+	 * <code>tests</code> as it is now, committed or not, so the project is left
+	 * as it is. The back end is verified, never installed, so what is installed
+	 * stays the project's own.
+	 *
+	 * @param before     Commit, or other revision, holding the earlier code.
+	 * @param properties Build properties.
+	 * @param exchange   Exchange with the agent's client, or <code>null</code>.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with the status <code>checked</code>,
+	 *         <code>check_failed</code>, or <code>not_checked</code> when the
+	 *         folder to check in could not be made.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome checkBefore(String before, Map<String, String> properties,
+			io.modelcontextprotocol.server.McpSyncServerExchange exchange, Consumer<String> progress)
+			throws Exception {
+		Project.find(this.folder);
+		if ((before == null) || !REVISION.matcher(before).matches()) {
+			return notChecked("Give the commit holding the earlier code");
+		}
+		this.stopToBuild(progress);
+		this.building.lock();
+		Path there = Files.createTempDirectory("officebuild-before-");
+		try {
+			progress.accept("Making the code of " + before + " to check the tests against");
+			Git.Result added = Git.run(this.folder, "worktree", "add", "--detach", "--quiet", there.toString(), before);
+			if (!added.isSuccess()) {
+				return notChecked("The code of " + before + " could not be made: " + added.output());
+			}
+			try {
+				copyTests(this.folder, there);
+				List<String> problems = new ArrayList<>();
+				List<ComponentServer> components = this.starter.start(there, problems);
+				try {
+					if (!problems.isEmpty()) {
+						return notChecked(String.join("\n", problems));
+					}
+					OfficeBuildTools tools = new OfficeBuildTools(there, this.maven, this.passwords, components, List.of());
+					Outcome outcome = tools.check(properties, exchange, progress, "verify");
+					if (outcome.isSuccess()) {
+						return new Outcome(true, "Every test passed against the code of " + before
+								+ ", so the tests test nothing changed since", Map.of(STATUS, CHECKED));
+					}
+					return status(new Outcome(false, "Against the code of " + before + ": " + outcome.getMessage(),
+							outcome.getDetails()), CHECK_FAILED);
+				} finally {
+					components.forEach(ComponentServer::close);
+				}
+			} finally {
+				Git.run(this.folder, "worktree", "remove", "--force", there.toString());
+			}
+		} finally {
+			Git.delete(there);
+			this.building.unlock();
+		}
+	}
+
+	/**
+	 * Answers that nothing was checked.
+	 */
+	private static Outcome notChecked(String message) {
+		return new Outcome(false, message, Map.of(STATUS, NOT_CHECKED, "message", message));
+	}
+
+	/**
+	 * Puts the project's <code>tests</code>, as they are now, committed or not,
+	 * in place of those of the other folder. What Git ignores, such as installed
+	 * packages, is left out.
+	 */
+	static void copyTests(Path from, Path to) throws Exception {
+		Git.delete(to.resolve(TESTS));
+		Git.Result listed = Git.run(from, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", TESTS);
+		if (!listed.isSuccess()) {
+			throw new IllegalStateException("The tests could not be listed: " + listed.output());
+		}
+		for (String file : listed.output().split("\0")) {
+			Path source = from.resolve(file);
+			if (file.isEmpty() || !Files.isRegularFile(source)) {
+				continue; // removed, though not yet from Git
+			}
+			Path target = to.resolve(file);
+			Files.createDirectories(target.getParent());
+			Files.copy(source, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+		}
 	}
 
 	/**
