@@ -171,6 +171,8 @@ Each tool runs OfficeBuild's Maven goals, such as `officebuild:catalogue`, so th
 | `describe_component` | Gives one component's full guide, configuration and services, and whether the application uses it |
 | `add_component` | Adds the component as a dependency, without a version as its BOM manages it. Answers `already_added` when `pom.xml` already names it |
 
+Started with `--prototyping`, the server serves prototyping, where the person tries each change as quickly as can be: `build` never runs the tests and offers no `tests`, and `check` is not offered. When the person says something is not working, the AI looks at the application in its window, through the window's tools, and fixes it. The tests and the quality of the code are checked as the change is released, so nothing breaks before going live. OfficeAssistant starts it so while prototyping, and without it while releasing. See Quick prototyping, step 10.15 of Building it, in OfficeAssistant's `docs/lifecycle.md`.
+
 Started with `--window <address>`, the server also passes on a few tools of Playwright's MCP server, attached to the browser at that remote debugging address, named `window.<tool>`, so the AI sees and works the window where the person tries the application. OfficeAssistant starts it so, for its application's window. Only the tools chosen in `WindowServer` are offered, `browser_navigate` goes only to this computer, and each answers `window_not_open` while there is no window. See The application's window in OfficeAssistant's `docs/lifecycle.md`.
 
 As built: `list_components`, `describe_component` and `add_component`. The template's `AGENTS.md` tells the AI to use a component rather than write its own. An application is created by `Seeding`, which OfficeAssistant runs, rather than by a tool, and `check_upgrades` waits until there is a published version to upgrade from.
@@ -274,7 +276,7 @@ Given `before`, a commit, `check` runs the tests as they are now against that co
 
 `officebuild:quality` checks a module: its Java, and its front end when it holds a `package.json`. It has no settings and can not be skipped. Each problem is an `[ERROR]` line, with its file, line and rule, and any fails the build. So a developer checks as OfficeAssistant does.
 
-`check` runs it once every test passes, answering `quality_failed` with the problems. Given `quality` false, it leaves it out, as OfficeAssistant's tests stage does, the prototype's code being made clean only in the next stage. `build` never runs it, so prototyping stays quick. Java formatting is left out, as no formatter for the tab style has an Apache licence.
+`check` runs it once every test passes, answering `quality_failed` with the problems. Given `quality` false, it leaves it out, as OfficeAssistant's tests stage does, the prototype's code being made clean only in the next stage. `build` never runs it, and while prototyping runs no tests either, so prototyping stays quick. Java formatting is left out, as no formatter for the tab style has an Apache licence.
 
 ### Security tools
 

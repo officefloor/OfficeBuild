@@ -82,6 +82,83 @@ public class OfficeBuildMcpTest {
 		}
 	}
 
+	@Test
+	public void prototypingRunsNoTests(@TempDir Path folder) throws Exception {
+		ProjectTest.backAndFront(folder);
+		PipedOutputStream toServer = new PipedOutputStream();
+		PipedInputStream serverInput = new PipedInputStream(toServer, 1 << 16);
+		PipedInputStream fromServer = new PipedInputStream(1 << 16);
+		PipedOutputStream serverOutput = new PipedOutputStream(fromServer);
+		List<List<String>> runs = new ArrayList<>();
+		try (PasswordPage passwords = new PasswordPage()) {
+			McpSyncServer server = OfficeBuildMcp.start(new OfficeBuildTools(folder, (directory, arguments, environment,
+					output) -> {
+				runs.add(arguments);
+				output.accept("[INFO] BUILD SUCCESS");
+				return 0;
+			}, passwords).prototyping(true), List.of(), serverInput, serverOutput);
+			try {
+				BufferedReader answers = new BufferedReader(new InputStreamReader(fromServer, StandardCharsets.UTF_8));
+				send(toServer, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\","
+						+ "\"capabilities\":{},\"clientInfo\":{\"name\":\"test\",\"version\":\"1\"}}}");
+				read(answers, 1);
+				send(toServer, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+
+				// No check, and build offers no tests
+				send(toServer, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
+				List<String> names = new ArrayList<>();
+				JsonNode build = null;
+				for (JsonNode tool : read(answers, 2).path("result").path("tools")) {
+					names.add(tool.path("name").asString());
+					if ("build".equals(tool.path("name").asString())) {
+						build = tool;
+					}
+				}
+				assertEquals(List.of("build", "run", "stop", "usage", "list_components", "describe_component",
+						"add_component", "deploy", "destroy", "add_user"), names);
+				assertTrue(build.path("inputSchema").path("properties").path("tests").isMissingNode(),
+						build.toString());
+
+				// Asked for the tests anyway, they are not run
+				send(toServer, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"build\","
+						+ "\"arguments\":{\"tests\":true}}}");
+				JsonNode built = read(answers, 3).path("result");
+				assertEquals("Built shop", built.path("content").get(0).path("text").asString());
+				assertEquals(List.of("-B", "install", "-DskipTests"), runs.get(0));
+
+				// Nor is check
+				send(toServer, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"check\","
+						+ "\"arguments\":{}}}");
+				JsonNode check = read(answers, 4);
+				assertTrue(check.has("error") || check.path("result").path("isError").asBoolean(), check.toString());
+				assertEquals(1, runs.size(), "Nothing more built");
+			} finally {
+				server.closeGracefully();
+			}
+		}
+	}
+
+	@Test
+	public void releasingBuildsWithTests() throws Exception {
+		List<List<String>> runs = new ArrayList<>();
+		Path folder = java.nio.file.Files.createTempDirectory("releasing");
+		ProjectTest.backAndFront(folder);
+		try (PasswordPage passwords = new PasswordPage()) {
+			OfficeBuildTools tools = new OfficeBuildTools(folder, (directory, arguments, environment, output) -> {
+				runs.add(arguments);
+				output.accept("[INFO] BUILD SUCCESS");
+				return 0;
+			}, passwords);
+			assertEquals("Built shop, with its tests passing", tools.build(true, java.util.Map.of(), (line) -> {
+			}).getMessage());
+			assertEquals(List.of("-B", "install"), runs.get(0));
+			tools.prototyping(true);
+			assertEquals("Built shop", tools.build(true, java.util.Map.of(), (line) -> {
+			}).getMessage());
+			assertEquals(List.of("-B", "install", "-DskipTests"), runs.get(1));
+		}
+	}
+
 	private static void send(OutputStream output, String message) throws Exception {
 		output.write((message + "\n").getBytes(StandardCharsets.UTF_8));
 		output.flush();

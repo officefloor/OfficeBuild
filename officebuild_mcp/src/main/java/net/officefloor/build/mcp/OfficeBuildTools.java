@@ -248,6 +248,11 @@ public class OfficeBuildTools {
 	 */
 	private volatile Path requests = null;
 
+	/**
+	 * Whether serving prototyping, where tests are never run.
+	 */
+	private volatile boolean prototyping = false;
+
 	private final Path folder;
 
 	private final Maven maven;
@@ -357,9 +362,31 @@ public class OfficeBuildTools {
 	}
 
 	/**
+	 * Has the tools serve prototyping, where each change is tried by the person
+	 * as quickly as can be: {@link #build(boolean, Map, Consumer)} never runs the
+	 * tests, and <code>check</code> is not offered. Releasing checks the change.
+	 *
+	 * @param isPrototyping Whether prototyping.
+	 * @return <code>this</code>.
+	 */
+	public OfficeBuildTools prototyping(boolean isPrototyping) {
+		this.prototyping = isPrototyping;
+		return this;
+	}
+
+	/**
+	 * Indicates whether the tools serve prototyping.
+	 *
+	 * @return <code>true</code> when prototyping.
+	 */
+	public boolean isPrototyping() {
+		return this.prototyping;
+	}
+
+	/**
 	 * Builds the application.
 	 *
-	 * @param isTests    Whether to run its tests.
+	 * @param isTests    Whether to run its tests, which never run while prototyping.
 	 * @param properties Build properties, such as settings the application
 	 *                   reads.
 	 * @param progress   Receives what Maven is doing.
@@ -371,13 +398,14 @@ public class OfficeBuildTools {
 		Project project = Project.find(this.folder);
 		this.stopToBuild(progress);
 		List<String> arguments = new ArrayList<>(List.of("-B", "install"));
-		if (!isTests) {
+		boolean isTestsRun = isTests && !this.prototyping;
+		if (!isTestsRun) {
 			arguments.add("-DskipTests");
 		}
 		arguments.addAll(properties(properties));
 		Run run = this.run(project, arguments, Map.of(), progress);
 		return run.isSuccess()
-				? new Outcome(true, "Built " + project.getApplication() + (isTests ? ", with its tests passing" : ""),
+				? new Outcome(true, "Built " + project.getApplication() + (isTestsRun ? ", with its tests passing" : ""),
 						Map.of())
 				: run.failure("Building " + project.getApplication() + " failed");
 	}

@@ -66,14 +66,17 @@ public class OfficeBuildMcp {
 	 *             <code>--window ADDRESS</code> to offer the tools of the
 	 *             window at that remote debugging address,
 	 *             <code>--requests FILE</code> to record each request the
-	 *             application answers while run, then the optional folder of the
-	 *             application's project.
+	 *             application answers while run, <code>--prototyping</code> to
+	 *             serve prototyping, where tests never run and
+	 *             <code>check</code> is not offered, then the optional folder of
+	 *             the application's project.
 	 * @throws Exception If fails to start.
 	 */
 	public static void main(String... args) throws Exception {
 		Integer httpPort = null;
 		String window = null;
 		Path requests = null;
+		boolean prototyping = false;
 		Path givenFolder = null;
 		for (int i = 0; i < args.length; i++) {
 			String argument = args[i];
@@ -91,6 +94,8 @@ public class OfficeBuildMcp {
 				window = args[++i];
 			} else if (argument.startsWith("--window=")) {
 				window = argument.substring("--window=".length());
+			} else if ("--prototyping".equals(argument)) {
+				prototyping = true;
 			} else if ("--requests".equals(argument)) {
 				if ((i + 1) >= args.length) {
 					throw new IllegalArgumentException("--requests needs the file to record the requests in");
@@ -126,7 +131,7 @@ public class OfficeBuildMcp {
 			}
 		}
 		OfficeBuildTools tools = new OfficeBuildTools(folder, Maven.installed(), passwords, components, problems,
-				(other, otherProblems) -> startComponents(other, json, otherProblems)).recordRequests(requests);
+				(other, otherProblems) -> startComponents(other, json, otherProblems)).recordRequests(requests).prototyping(prototyping);
 		Runtime.getRuntime().addShutdownHook(new Thread(() -> {
 			try {
 				tools.stop(); // the application running locally stops with this server
@@ -227,7 +232,20 @@ public class OfficeBuildMcp {
 	static List<SyncToolSpecification> specifications(OfficeBuildTools tools, List<ComponentServer> components,
 			McpJsonMapper json) {
 		List<SyncToolSpecification> specifications = new ArrayList<>(specifications(tools, json));
-		specifications.add(tool(json, "check", "Check the application",
+		if (!tools.isPrototyping()) {
+			specifications.add(check(tools, json));
+		}
+		for (ComponentServer component : components) {
+			specifications.addAll(passThrough(component));
+		}
+		return specifications;
+	}
+
+	/**
+	 * Describes the <code>check</code> tool, offered only while releasing.
+	 */
+	private static SyncToolSpecification check(OfficeBuildTools tools, McpJsonMapper json) {
+		return tool(json, "check", "Check the application",
 				"Builds every component and runs every test locally, against AWS Emulator, in a fixed order, stopping at"
 						+ " the first failure. Then checks the quality of the code with OfficeBuild's rules, formatting"
 						+ " the front end first. The rules can not be changed or turned off, so fix each problem it gives."
@@ -252,11 +270,7 @@ public class OfficeBuildMcp {
 								(arguments.get("since") == null) ? null : String.valueOf(arguments.get("since")),
 								strings(arguments.get("properties")), exchange, progress)
 						: tools.checkBefore(String.valueOf(arguments.get("before")), strings(arguments.get("properties")),
-								exchange, progress)));
-		for (ComponentServer component : components) {
-			specifications.addAll(passThrough(component));
-		}
-		return specifications;
+								exchange, progress));
 	}
 
 	/**
@@ -404,7 +418,14 @@ public class OfficeBuildMcp {
 		String profile = "\"profile\":{\"type\":\"string\",\"description\":\"AWS profile to sign in with, such as from aws login. AWS's usual credentials when not given\"}";
 		String properties = "\"properties\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"},\"description\":\"Build properties the application reads, given to Maven as -D\"}";
 		return List.of(
-				tool(json, "build", "Build the application",
+				tools.isPrototyping()
+						? tool(json, "build", "Build the application",
+								"Builds the application, as Maven install, without its tests, so the person tries each"
+										+ " change quickly. The tests are run as the change is released.",
+								"{\"type\":\"object\",\"properties\":{" + properties + "}}",
+								(arguments, asker, progress, exchange) -> tools.build(false,
+										strings(arguments.get("properties")), progress))
+						: tool(json, "build", "Build the application",
 						"Builds the application, as Maven install. Tests run only when asked, as they can take minutes.",
 						"{\"type\":\"object\",\"properties\":{\"tests\":{\"type\":\"boolean\",\"description\":\"Whether to run the tests\"},"
 								+ properties + "}}",
