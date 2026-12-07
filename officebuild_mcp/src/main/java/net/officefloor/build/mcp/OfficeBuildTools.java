@@ -242,6 +242,12 @@ public class OfficeBuildTools {
 		boolean ask(PasswordPage.Request request) throws Exception;
 	}
 
+	/**
+	 * File each request the application answers is added to, or
+	 * <code>null</code> for none.
+	 */
+	private volatile Path requests = null;
+
 	private final Path folder;
 
 	private final Maven maven;
@@ -337,6 +343,20 @@ public class OfficeBuildTools {
 	}
 
 	/**
+	 * Records each request the application answers while run, adding a line to
+	 * the file for each, as <code>officebuild:run</code> does with
+	 * <code>-Dofficebuild.requests</code>.
+	 *
+	 * @param requests File the requests are added to, or <code>null</code> for
+	 *                 none.
+	 * @return <code>this</code>.
+	 */
+	public OfficeBuildTools recordRequests(Path requests) {
+		this.requests = requests;
+		return this;
+	}
+
+	/**
 	 * Builds the application.
 	 *
 	 * @param isTests    Whether to run its tests.
@@ -415,6 +435,9 @@ public class OfficeBuildTools {
 		}
 		if (startedFrom != null) {
 			arguments.add("-Dofficebuild.startedFrom=" + startedFrom);
+		}
+		if (this.requests != null) {
+			arguments.add("-Dofficebuild.requests=" + this.requests.toAbsolutePath());
 		}
 		arguments.addAll(properties(properties));
 		java.util.concurrent.CompletableFuture<Map<String, Object>> status = new java.util.concurrent.CompletableFuture<>();

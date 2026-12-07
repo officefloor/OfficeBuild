@@ -122,6 +122,13 @@ public class RunMojo extends AbstractMojo {
 	String startedFrom;
 
 	/**
+	 * File each request the application answers is added to, one JSON line
+	 * each, so an attack on it is proven made. None are recorded when not given.
+	 */
+	@Parameter(property = "officebuild.requests")
+	File requests;
+
+	/**
 	 * Directory of the project.
 	 */
 	@Parameter(defaultValue = "${project.basedir}", readonly = true)
@@ -160,6 +167,9 @@ public class RunMojo extends AbstractMojo {
 			configuration = description.configure(work, getLog()::info);
 		} catch (Exception ex) {
 			throw new MojoFailureException(ex.getMessage(), ex);
+		}
+		if (this.requests != null) {
+			configuration.requests(this.requests.toPath().toAbsolutePath());
 		}
 		configuration.usage(usage).emulator(mode, this.emulatorPort).port(this.port).debug(this.debugPort)
 				.lines((line) -> getLog().info("[" + this.application + "] " + line));

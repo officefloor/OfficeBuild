@@ -19,7 +19,9 @@ import javax.net.ssl.X509TrustManager;
 import net.officefloor.build.deployer.AwsAccess;
 import net.officefloor.build.deployer.Deployer;
 import net.officefloor.cloud.awsemulator.AwsEmulator;
+import net.officefloor.cloud.awsemulator.lambda.FunctionInvoker;
 import net.officefloor.cloud.awsemulator.lambda.LocalFunctionUrl;
+import net.officefloor.cloud.cloudformation.SessionLookupType;
 import software.amazon.awssdk.awscore.client.builder.AwsClientBuilder;
 import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
 import software.amazon.awssdk.regions.Region;
@@ -136,6 +138,8 @@ public class LocalRun implements AutoCloseable {
 
 		UsageFiles usage = null;
 
+		Path requests = null;
+
 		Path work;
 
 		AwsEmulator.Mode emulatorMode = AwsEmulator.Mode.AUTO;
@@ -201,6 +205,18 @@ public class LocalRun implements AutoCloseable {
 		 */
 		public Configuration usage(UsageFiles usage) {
 			this.usage = usage;
+			return this;
+		}
+
+		/**
+		 * Records each request the application answers, adding a line to the
+		 * file for each, as {@link RequestRecorder} does.
+		 *
+		 * @param requests File the requests are added to.
+		 * @return <code>this</code>.
+		 */
+		public Configuration requests(Path requests) {
+			this.requests = requests;
 			return this;
 		}
 
@@ -330,6 +346,12 @@ public class LocalRun implements AutoCloseable {
 
 	private LocalFunctionUrl url;
 
+	/**
+	 * Sessions of the application, to record who made each request, or
+	 * <code>null</code> when not recorded.
+	 */
+	private SessionLookupType.Sessions sessions;
+
 	private String address;
 
 	private LocalRun(Configuration configuration) {
@@ -425,7 +447,13 @@ public class LocalRun implements AutoCloseable {
 			if (config.debugPort > 0) {
 				config.progress.accept("A debugger attaches to " + config.application + " on port " + config.debugPort);
 			}
-			LocalFunctionUrl.Configuration url = new LocalFunctionUrl.Configuration(this.function)
+			FunctionInvoker invoker = this.function;
+			if (config.requests != null) {
+				this.sessions = deployed.openSessions();
+				invoker = new RequestRecorder(this.function, config.requests,
+						RequestRecorder.endpoints(config.classPath), this.sessions, config.clock);
+			}
+			LocalFunctionUrl.Configuration url = new LocalFunctionUrl.Configuration(invoker)
 					.port(Integer.parseInt(this.address.substring(this.address.lastIndexOf(':') + 1)));
 			if (deployed.isFrontEnd() && (config.frontEnd != null)) {
 				url.frontEnd(config.frontEnd, deployed.getFunctionPaths().toArray(String[]::new));
@@ -566,7 +594,8 @@ public class LocalRun implements AutoCloseable {
 	 */
 	@Override
 	public void close() {
-		for (AutoCloseable closing : new AutoCloseable[] { this.url, this.function, this.logGroup, this.logs }) {
+		for (AutoCloseable closing : new AutoCloseable[] { this.url, this.function, this.sessions, this.logGroup,
+				this.logs }) {
 			if (closing != null) {
 				try {
 					closing.close();

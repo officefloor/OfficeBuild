@@ -12,6 +12,7 @@ import net.officefloor.cloud.cloudformation.AfterDeploymentWork;
 import net.officefloor.cloud.cloudformation.ApplicationAssembly;
 import net.officefloor.cloud.cloudformation.CloudFormationTemplate;
 import net.officefloor.cloud.cloudformation.Seed;
+import net.officefloor.cloud.cloudformation.SessionLookup;
 import net.officefloor.cloud.cloudformation.Upload;
 import tools.jackson.databind.ObjectMapper;
 
@@ -99,6 +100,11 @@ class Manifest {
 	final List<Seed> seeds;
 
 	/**
+	 * Where sessions are looked in when run locally.
+	 */
+	final List<SessionLookup> sessionLookups;
+
+	/**
 	 * Reads the deployment.
 	 *
 	 * @param directory Directory the key command wrote to.
@@ -177,6 +183,11 @@ class Manifest {
 			seeds.add(Seed.load((Map<String, Object>) item, null));
 		}
 		this.seeds = List.copyOf(seeds);
+		List<SessionLookup> lookups = new ArrayList<>();
+		for (Object item : (List<Object>) manifest.getOrDefault("SessionLookups", List.of())) {
+			lookups.add(SessionLookup.load((Map<String, Object>) item, null));
+		}
+		this.sessionLookups = List.copyOf(lookups);
 	}
 
 	/**

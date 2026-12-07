@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -30,6 +31,7 @@ import net.officefloor.cloud.cloudformation.CloudFormationTemplate;
 import net.officefloor.cloud.cloudformation.ComponentDefinition;
 import net.officefloor.cloud.cloudformation.FrontDoor;
 import net.officefloor.cloud.cloudformation.SeedType;
+import net.officefloor.cloud.cloudformation.SessionLookupType;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
@@ -67,6 +69,24 @@ public class LocalRunTest {
 	}
 
 	/**
+	 * Sessions the application describes, standing in for sign in's.
+	 */
+	public static class TestSessions implements SessionLookupType {
+
+		@Override
+		public String getType() {
+			return "local-run-test-sessions";
+		}
+
+		@Override
+		public Sessions open(Map<String, Object> settings, AfterDeploymentContext context) {
+			String cookie = (String) settings.get("cookie");
+			return (cookies) -> Optional.ofNullable(cookies.get(cookie))
+					.map((session) -> new SignedIn(session.replace("-session", ""), List.of("customer")));
+		}
+	}
+
+	/**
 	 * Makes the application, one component, described as its build describes
 	 * it.
 	 */
@@ -79,6 +99,7 @@ public class LocalRunTest {
 						List.of(Map.of("AttributeName", "pk", "AttributeType", "S")), "KeySchema",
 						List.of(Map.of("AttributeName", "pk", "KeyType", "HASH"))));
 		main.seed("local-run-test", "local-run-test", Map.of());
+		main.sessionLookup("local-run-test-sessions", "local-run-test-sessions", Map.of("cookie", "test_session"));
 		main.parameter(FrontDoor.ORIGIN_PARAMETER, "Address", FrontDoor.UNKNOWN_ORIGIN);
 		Map<String, Object> variables = new LinkedHashMap<>();
 		variables.put("TABLE", CloudFormationTemplate.ref("Table"));
@@ -145,7 +166,8 @@ public class LocalRunTest {
 		UsageFiles usage = new UsageFiles(directory.resolve("changes"), "change-2",
 				UsageFiles.Prompt.parse("change-2/0003"), UsageFiles.Prompt.parse("change-1/0007"), Clock.systemUTC());
 		List<String> lines = new ArrayList<>();
-		try (LocalRun run = LocalRun.start(configuration(directory, false, usage, lines))) {
+		try (LocalRun run = LocalRun
+				.start(configuration(directory, false, usage, lines).requests(directory.resolve("requests.jsonl")))) {
 			assertTrue(run.isAlive());
 
 			// Given what Lambda gives it, reaching the emulator
@@ -160,6 +182,17 @@ public class LocalRunTest {
 			assertTrue(kept.contains("\"change\":\"change-2\",\"prompt\":\"0003\""), kept);
 			assertEquals(List.of(Map.of("prompt", "0003", "count(*)", "1")),
 					query(run, "filter ispresent(usage) | stats count(*) by prompt"));
+
+			// Each request recorded, with who made it
+			HttpClient client = HttpClient.newBuilder().sslContext(run.getUrl().getSslContext()).build();
+			client.send(HttpRequest.newBuilder(URI.create(run.getAddress() + "/api/orders/42"))
+					.header("Cookie", "test_session=alice-session").GET().build(), HttpResponse.BodyHandlers.ofString());
+			List<String> requests = Files.readAllLines(directory.resolve("requests.jsonl"));
+			assertTrue(requests.get(0).contains("\"method\":\"GET\",\"path\":\"/api/orders\",\"status\":200}"),
+					requests.toString());
+			assertTrue(requests.get(requests.size() - 1).endsWith(
+					"\"method\":\"GET\",\"path\":\"/api/orders/{id}\",\"status\":200,\"user\":\"alice\",\"groups\":[\"customer\"]}"),
+					requests.toString());
 
 			// Describes itself for others
 			String described = Files.readString(directory.resolve("work").resolve(LocalRun.RUN_FILE));

@@ -27,6 +27,8 @@ import net.officefloor.cloud.cloudformation.AfterDeploymentWork;
 import net.officefloor.cloud.cloudformation.CloudFormationTemplate;
 import net.officefloor.cloud.cloudformation.FrontDoor;
 import net.officefloor.cloud.cloudformation.Seed;
+import net.officefloor.cloud.cloudformation.SessionLookup;
+import net.officefloor.cloud.cloudformation.SessionLookupType;
 import net.officefloor.cloud.cloudformation.Upload;
 import software.amazon.awssdk.awscore.client.builder.AwsClientBuilder;
 import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
@@ -440,10 +442,65 @@ public class Deployer {
 
 		private final List<String> functionPaths;
 
-		private LocalResult(Function function, boolean isFrontEnd, List<String> functionPaths) {
+		private final List<SessionLookup> sessionLookups;
+
+		private final AfterDeploymentContext context;
+
+		private LocalResult(Function function, boolean isFrontEnd, List<String> functionPaths,
+				List<SessionLookup> sessionLookups, AfterDeploymentContext context) {
 			this.function = function;
 			this.isFrontEnd = isFrontEnd;
 			this.functionPaths = functionPaths;
+			this.sessionLookups = sessionLookups;
+			this.context = context;
+		}
+
+		/**
+		 * <p>
+		 * Opens the sessions of the application, to look up who a request is
+		 * signed in as, through each {@link SessionLookup} it describes. The first
+		 * to find the request signed in answers.
+		 * <p>
+		 * Opened with the {@link SessionLookupType} of the modules of the thread's
+		 * context class loader, as the seed data is loaded.
+		 *
+		 * @return {@link SessionLookupType.Sessions}, finding none signed in when
+		 *         the application keeps no sessions. Close it once done.
+		 * @throws Exception If fails to open them.
+		 */
+		public SessionLookupType.Sessions openSessions() throws Exception {
+			List<SessionLookupType.Sessions> opened = new ArrayList<>();
+			try {
+				for (SessionLookup lookup : this.sessionLookups) {
+					opened.add(lookup.open(this.context));
+				}
+			} catch (Exception ex) {
+				for (SessionLookupType.Sessions closing : opened) {
+					closing.close();
+				}
+				throw ex;
+			}
+			return new SessionLookupType.Sessions() {
+
+				@Override
+				public java.util.Optional<SessionLookupType.SignedIn> signedIn(Map<String, String> cookies)
+						throws Exception {
+					for (SessionLookupType.Sessions sessions : opened) {
+						java.util.Optional<SessionLookupType.SignedIn> signedIn = sessions.signedIn(cookies);
+						if (signedIn.isPresent()) {
+							return signedIn;
+						}
+					}
+					return java.util.Optional.empty();
+				}
+
+				@Override
+				public void close() throws Exception {
+					for (SessionLookupType.Sessions closing : opened) {
+						closing.close();
+					}
+				}
+			};
 		}
 
 		/**
@@ -582,7 +639,7 @@ public class Deployer {
 			function = new LocalResult.Function(found.handler, Map.copyOf(environment), logGroup);
 		}
 		this.configuration.progress.accept("Deployed " + this.configuration.application + " to run locally");
-		return new LocalResult(function, isFrontEnd, List.copyOf(functionPaths));
+		return new LocalResult(function, isFrontEnd, List.copyOf(functionPaths), manifest.sessionLookups, context);
 	}
 
 	/**

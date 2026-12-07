@@ -113,9 +113,17 @@ public class OfficeBuildToolsTest {
 		assertTrue(maven.started.get(0)[0], "Stopped first");
 		assertEquals(List.of("-B", "-pl", "app", OfficeBuildTools.PLUGIN + ":run"), maven.arguments.get(3));
 
+		// Each request it answers recorded, as OfficeAssistant asks
+		Path requests = this.folder.resolve(".release/requests.jsonl");
+		tools.recordRequests(requests);
+		maven.answer(0).answer(0, "[INFO] OFFICEBUILD_RUN {\"status\":\"running\",\"address\":\"https://localhost:8443\"}");
+		assertTrue(tools.run(null, null, null, Map.of(), this.progress::add).isSuccess());
+		assertEquals(List.of("-B", "-pl", "app", OfficeBuildTools.PLUGIN + ":run",
+				"-Dofficebuild.requests=" + requests.toAbsolutePath()), maven.arguments.get(5));
+
 		// Stopped
 		assertEquals("stopped", tools.stop().getDetails().get("status"));
-		assertTrue(maven.started.get(1)[0]);
+		assertTrue(maven.started.get(2)[0]);
 		assertFalse(tools.isRunning());
 	}
 

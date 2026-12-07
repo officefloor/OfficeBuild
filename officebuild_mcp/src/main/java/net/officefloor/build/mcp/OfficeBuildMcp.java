@@ -64,13 +64,16 @@ public class OfficeBuildMcp {
 	 *
 	 * @param args <code>--http PORT</code> to listen over HTTP,
 	 *             <code>--window ADDRESS</code> to offer the tools of the
-	 *             window at that remote debugging address, then the optional
-	 *             folder of the application's project.
+	 *             window at that remote debugging address,
+	 *             <code>--requests FILE</code> to record each request the
+	 *             application answers while run, then the optional folder of the
+	 *             application's project.
 	 * @throws Exception If fails to start.
 	 */
 	public static void main(String... args) throws Exception {
 		Integer httpPort = null;
 		String window = null;
+		Path requests = null;
 		Path givenFolder = null;
 		for (int i = 0; i < args.length; i++) {
 			String argument = args[i];
@@ -88,6 +91,13 @@ public class OfficeBuildMcp {
 				window = args[++i];
 			} else if (argument.startsWith("--window=")) {
 				window = argument.substring("--window=".length());
+			} else if ("--requests".equals(argument)) {
+				if ((i + 1) >= args.length) {
+					throw new IllegalArgumentException("--requests needs the file to record the requests in");
+				}
+				requests = Path.of(args[++i]);
+			} else if (argument.startsWith("--requests=")) {
+				requests = Path.of(argument.substring("--requests=".length()));
 			} else if (argument.startsWith("-")) {
 				throw new IllegalArgumentException("Unknown option " + argument);
 			} else if (givenFolder != null) {
@@ -116,7 +126,7 @@ public class OfficeBuildMcp {
 			}
 		}
 		OfficeBuildTools tools = new OfficeBuildTools(folder, Maven.installed(), passwords, components, problems,
-				(other, otherProblems) -> startComponents(other, json, otherProblems));
+				(other, otherProblems) -> startComponents(other, json, otherProblems)).recordRequests(requests);
 		Runtime.getRuntime().addShutdownHook(new Thread(() -> {
 			try {
 				tools.stop(); // the application running locally stops with this server
