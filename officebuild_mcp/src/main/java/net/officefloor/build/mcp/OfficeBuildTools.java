@@ -111,6 +111,12 @@ public class OfficeBuildTools {
 	static final String NOT_CHECKED = "not_checked";
 
 	/**
+	 * Status of a check whose tests passed, but whose code did not pass the
+	 * quality rules.
+	 */
+	static final String QUALITY_FAILED = "quality_failed";
+
+	/**
 	 * Folder of the black box tests, as the template has them, with their own
 	 * data.
 	 */
@@ -688,14 +694,35 @@ public class OfficeBuildTools {
 	 */
 	public Outcome check(Map<String, String> properties, io.modelcontextprotocol.server.McpSyncServerExchange exchange,
 			Consumer<String> progress) throws Exception {
-		return this.check(properties, exchange, progress, "install");
+		return this.check(true, properties, exchange, progress);
 	}
 
 	/**
-	 * Checks the application, with the goal that builds and tests the back end.
+	 * Checks the application, as {@link #check(Map, io.modelcontextprotocol.server.McpSyncServerExchange, Consumer)}
+	 * does, choosing whether to check the quality of its code.
+	 *
+	 * @param isQuality  Whether to check the quality of the code, once the
+	 *                   tests pass.
+	 * @param properties Build properties.
+	 * @param exchange   Exchange with the agent's client, or <code>null</code>.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with the status <code>checked</code>,
+	 *         <code>check_failed</code>, or <code>quality_failed</code> when the
+	 *         tests passed but the code's quality did not.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome check(boolean isQuality, Map<String, String> properties,
+			io.modelcontextprotocol.server.McpSyncServerExchange exchange, Consumer<String> progress)
+			throws Exception {
+		return this.check(properties, exchange, progress, "install", isQuality);
+	}
+
+	/**
+	 * Checks the application, with the goal that builds and tests the back end,
+	 * and whether to check the quality of its code.
 	 */
 	private Outcome check(Map<String, String> properties, io.modelcontextprotocol.server.McpSyncServerExchange exchange,
-			Consumer<String> progress, String goal) throws Exception {
+			Consumer<String> progress, String goal, boolean isQuality) throws Exception {
 		Project project = Project.find(this.folder);
 		this.stopToBuild(progress);
 		List<String> checked = new ArrayList<>();
@@ -714,8 +741,23 @@ public class OfficeBuildTools {
 			return status(run.failure("Building or testing the back end failed"), CHECK_FAILED);
 		}
 		checked.add("the back end");
-		return new Outcome(true, "Checked " + project.getApplication() + ": built and tested "
-				+ String.join(", ", checked) + ". Everything passed", Map.of(STATUS, CHECKED, "checked", checked));
+		String done = "built and tested " + String.join(", ", checked);
+
+		// The quality of the code, with OfficeBuild's rules, formatting the front end first
+		if (isQuality) {
+			progress.accept("Checking the quality of the code");
+			// Every module checked, so each problem is given at once
+			List<String> quality = new ArrayList<>(List.of("-B", "--fail-at-end", PLUGIN + ":quality"));
+			quality.addAll(properties(properties));
+			Run checkedQuality = this.run(project, quality, Map.of(), progress);
+			if (!checkedQuality.isSuccess()) {
+				return status(checkedQuality.failure("The tests passed, but the quality of the code did not. Fix each"
+						+ " problem, as the rules can not be changed or turned off"), QUALITY_FAILED);
+			}
+			done += ", and checked the quality of the code";
+		}
+		return new Outcome(true, "Checked " + project.getApplication() + ": " + done + ". Everything passed",
+				Map.of(STATUS, CHECKED, "checked", checked));
 	}
 
 	/**
@@ -763,7 +805,7 @@ public class OfficeBuildTools {
 						return notChecked(String.join("\n", problems));
 					}
 					OfficeBuildTools tools = new OfficeBuildTools(there, this.maven, this.passwords, components, List.of());
-					Outcome outcome = tools.check(properties, exchange, progress, "verify");
+					Outcome outcome = tools.check(properties, exchange, progress, "verify", false);
 					if (outcome.isSuccess()) {
 						return new Outcome(true, "Every test passed against the code of " + before
 								+ ", so the tests test nothing changed since", Map.of(STATUS, CHECKED));

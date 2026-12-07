@@ -23,6 +23,7 @@
 	<modules>
 		<module>officebuild_deployer</module>
 		<module>officebuild_run</module>
+		<module>officebuild_quality</module>
 		<module>officebuild_maven_plugin</module>
 		<module>officebuild_mcp</module>
 	</modules>

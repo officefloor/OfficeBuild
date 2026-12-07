@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ruleset name="OfficeBuild"
+	xmlns="http://pmd.sourceforge.net/ruleset/2.0.0"
+	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="http://pmd.sourceforge.net/ruleset/2.0.0 https://pmd.sourceforge.io/ruleset_2_0_0.xsd">
+
+	<description>
+		The rules for an application's back end. Each finds a likely fault, or code
+		too complex to follow, never a matter of taste, so no try is spent on style.
+	</description>
+
+	<!-- Code left over -->
+	<rule ref="category/java/bestpractices.xml/UnusedPrivateField" />
+	<rule ref="category/java/bestpractices.xml/UnusedPrivateMethod" />
+	<rule ref="category/java/bestpractices.xml/UnusedLocalVariable" />
+	<rule ref="category/java/bestpractices.xml/UnusedFormalParameter" />
+	<rule ref="category/java/codestyle.xml/UnnecessaryImport" />
+	<rule ref="category/java/design.xml/SimplifyBooleanReturns" />
+	<rule ref="category/java/design.xml/CollapsibleIfStatements" />
+
+	<!-- Failures hidden or lost -->
+	<rule ref="category/java/errorprone.xml/EmptyCatchBlock" />
+	<rule ref="category/java/errorprone.xml/AvoidCatchingNPE" />
+	<rule ref="category/java/errorprone.xml/AvoidCatchingThrowable" />
+	<rule ref="category/java/errorprone.xml/AvoidLosingExceptionInformation" />
+	<rule ref="category/java/errorprone.xml/ReturnFromFinallyBlock" />
+	<rule ref="category/java/bestpractices.xml/PreserveStackTrace" />
+	<rule ref="category/java/bestpractices.xml/AvoidPrintStackTrace" />
+
+	<!-- Likely faults -->
+	<rule ref="category/java/errorprone.xml/CompareObjectsWithEquals" />
+	<rule ref="category/java/errorprone.xml/UseEqualsToCompareStrings" />
+	<rule ref="category/java/errorprone.xml/EqualsNull" />
+	<rule ref="category/java/errorprone.xml/BrokenNullCheck" />
+	<rule ref="category/java/errorprone.xml/OverrideBothEqualsAndHashcode" />
+	<rule ref="category/java/errorprone.xml/ImplicitSwitchFallThrough" />
+	<rule ref="category/java/errorprone.xml/UselessOperationOnImmutable" />
+	<rule ref="category/java/errorprone.xml/ConstructorCallsOverridableMethod" />
+	<rule ref="category/java/errorprone.xml/CloseResource" />
+	<rule ref="category/java/errorprone.xml/AssignmentInOperand" />
+	<rule ref="category/java/bestpractices.xml/AvoidReassigningLoopVariables" />
+	<rule ref="category/java/multithreading.xml/DoubleCheckedLocking" />
+
+	<!-- Secrets and security -->
+	<rule ref="category/java/security.xml/HardCodedCryptoKey" />
+	<rule ref="category/java/security.xml/InsecureCryptoIv" />
+
+	<!-- Code too complex to follow -->
+	<rule ref="category/java/design.xml/CognitiveComplexity" />
+	<rule ref="category/java/design.xml/CyclomaticComplexity" />
+	<rule ref="category/java/design.xml/NPathComplexity" />
+	<rule ref="category/java/design.xml/AvoidDeeplyNestedIfStmts" />
+	<rule ref="category/java/design.xml/ExcessiveParameterList" />
+
+</ruleset>

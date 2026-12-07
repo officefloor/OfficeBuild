@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+	<modelVersion>4.0.0</modelVersion>
+
+	<name>OfficeBuild Quality</name>
+	<description>Checks the quality of an application's code, with rules held here, never in the application: PMD for the back end, and formatting with Prettier then checking with ESLint for the front end.</description>
+
+	<parent>
+		<groupId>net.officefloor.build</groupId>
+		<artifactId>officebuild</artifactId>
+		<version>${revision}</version>
+		<relativePath>..</relativePath>
+	</parent>
+	<artifactId>officebuild_quality</artifactId>
+
+	<dependencies>
+		<!-- PMD, BSD style -->
+		<dependency>
+			<groupId>net.sourceforge.pmd</groupId>
+			<artifactId>pmd-java</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.junit.jupiter</groupId>
+			<artifactId>junit-jupiter</artifactId>
+			<scope>test</scope>
+		</dependency>
+	</dependencies>
+
+	<build>
+		<resources>
+			<resource>
+				<directory>src/main/resources</directory>
+			</resource>
+			<!-- The front end's checker, installed with pnpm where it is run -->
+			<resource>
+				<directory>web</directory>
+				<targetPath>net/officefloor/build/quality/web</targetPath>
+				<includes>
+					<include>quality.js</include>
+					<include>package.json</include>
+					<include>pnpm-lock.yaml</include>
+				</includes>
+			</resource>
+		</resources>
+	</build>
+
+</project>

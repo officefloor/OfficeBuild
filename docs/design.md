@@ -259,9 +259,20 @@ The goal `officebuild:usage` asks the log group of the application's last run a 
 
 The MCP server's tools `run`, `stop` and `usage` use them. `run` builds first, then starts `officebuild:run`, keeping it running, and answers once it gives its status, with `build_failed` if the build fails. Running again stops it first, and the server stops it when it stops itself. `stop` answers at once, even while a run is still building: that run then answers `stopped` and starts nothing. `build`, `check` and `deploy` stop it first, as building rewrites what it runs from, the back end's classes and the front end's built files. Until then it keeps running as the person left it, so the AI sees and works its window, and OfficeAssistant closes the window once it stops. Builds never overlap, so a run's build and the AI's own wait for each other.
 
-`check` answers a fixed status too: `checked` when everything built and every test passed, or `check_failed` with a message saying what failed. So OfficeAssistant's release run judges each stage from the status, never from the message.
+`check` answers a fixed status too: `checked` when everything built and every test passed, `quality_failed` when they passed but the quality of the code did not, as in Code quality, or `check_failed` with a message saying what failed. So OfficeAssistant's release run judges each stage from the status, never from the message.
 
 Given `before`, a commit, `check` runs the tests as they are now against that commit's code instead, so shows whether they test what changed since. It makes a Git worktree of the commit in a folder of its own, puts `tests` in it as the project has them, committed or not, leaving out what Git ignores, and starts the components' MCP servers there. The back end is verified, never installed, so what is installed stays the project's own. The worktree is removed after. `checked` means every test passed there, so the tests test none of the change. `check_failed` means one failed. `not_checked` means that code could not be made, such as a commit not found or a component's server not starting. OfficeAssistant's tests stage fails as `not_testing_change` on `checked`, and as `not_checked` on `not_checked`, each a try. See step 10 of Building it in OfficeAssistant's `docs/lifecycle.md`.
+
+### Code quality
+
+`officebuild_quality` checks the quality of an application's code, with rules held there, never in the application, so the code checked can not change them. They change only with a release of OfficeBuild.
+
+* **The back end** is checked with PMD, `JavaQuality`, by the rules in `pmd.xml`. Each finds a likely fault, or code too complex to follow, never a matter of taste, so no try is spent on style. A violation turned off with `@SuppressWarnings` or `NOPMD` is itself a problem, `Suppressed`.
+* **The front end** is formatted with Prettier, then checked with ESLint, typescript-eslint and the rules of React hooks, by `web/quality.js`, a package of its own with its lock file. Comments turning a rule off are ignored, and `@ts-` comments are problems. Code made by tools, such as `routeTree.gen.ts`, is left alone. `WebQuality` installs the package once with pnpm, under `~/.officebuild/quality/web`, in a folder named by what it holds. Where it is already installed, `OFFICEBUILD_QUALITY_WEB` names its folder, as OfficeAssistant's image does, so nothing is fetched while checking.
+
+`officebuild:quality` checks a module: its Java, and its front end when it holds a `package.json`. It has no settings and can not be skipped. Each problem is an `[ERROR]` line, with its file, line and rule, and any fails the build. So a developer checks as OfficeAssistant does.
+
+`check` runs it once every test passes, answering `quality_failed` with the problems. Given `quality` false, it leaves it out, as OfficeAssistant's tests stage does, the prototype's code being made clean only in the next stage. `build` never runs it, so prototyping stays quick. Java formatting is left out, as no formatter for the tab style has an Apache licence.
 
 Not yet: only one function runs locally; storage's addresses for the browser, served through `LocalFunctionUrl`'s `/.local/s3/`; and asking AWS once live.
 

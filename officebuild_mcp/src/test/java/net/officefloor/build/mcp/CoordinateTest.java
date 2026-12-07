@@ -39,6 +39,11 @@ public class CoordinateTest {
 
 	private int mavenExit = 0;
 
+	/**
+	 * Problems the quality goal finds.
+	 */
+	private final List<String> qualityProblems = new ArrayList<>();
+
 	private final List<String> progress = new ArrayList<>();
 
 	/**
@@ -72,6 +77,10 @@ public class CoordinateTest {
 	private OfficeBuildTools tools(List<ComponentServer> components, List<String> problems) {
 		return new OfficeBuildTools(this.folder, (directory, arguments, environment, output) -> {
 			this.mavenRuns.add(arguments);
+			if (arguments.contains(OfficeBuildTools.PLUGIN + ":quality")) {
+				this.qualityProblems.forEach((problem) -> output.accept("[ERROR] " + problem));
+				return this.qualityProblems.isEmpty() ? 0 : 1;
+			}
 			output.accept("[INFO] Application is at https://d1.cloudfront.net");
 			return this.mavenExit;
 		}, this.passwords, components, problems);
@@ -111,12 +120,14 @@ public class CoordinateTest {
 		OfficeBuildTools.Outcome outcome = tools(List.of(this.web), List.of()).check(Map.of(), null,
 				this.progress::add);
 		assertTrue(outcome.isSuccess(), outcome.getMessage());
-		assertEquals("Checked shop: built and tested web, the back end. Everything passed", outcome.getMessage());
+		assertEquals("Checked shop: built and tested web, the back end, and checked the quality of the code."
+				+ " Everything passed", outcome.getMessage());
 		assertEquals("checked", outcome.getDetails().get("status"));
 
-		// The component built then tested, before the back end built and tested
+		// The component built then tested, before the back end built and tested, then the quality of the code
 		assertEquals(List.of(ComponentServer.BUILD_TOOL, ComponentServer.TEST_TOOL), calls());
-		assertEquals(List.of(List.of("-B", "install")), this.mavenRuns, "Back end with its tests");
+		assertEquals(List.of(List.of("-B", "install"), List.of("-B", "--fail-at-end", OfficeBuildTools.PLUGIN + ":quality")),
+				this.mavenRuns, "Back end with its tests, then the quality of the code");
 		assertTrue(this.progress.contains("web: working on " + ComponentServer.BUILD_TOOL), this.progress.toString());
 	}
 
@@ -140,6 +151,30 @@ public class CoordinateTest {
 		assertFalse(outcome.isSuccess());
 		assertEquals("check_failed", outcome.getDetails().get("status"));
 		assertEquals(List.of(List.of("-B", "install")), this.mavenRuns, "Back end built and tested");
+	}
+
+	@Test
+	public void checkFailsWhenTheQualityOfTheCodeFails() throws Exception {
+		this.qualityProblems.add("app/src/main/java/app/Orders.java:5 UnusedPrivateField: Avoid unused private"
+				+ " fields such as 'unused'.");
+		this.qualityProblems.add("web/src/api.ts:2 eqeqeq: Expected '===' and instead saw '=='.");
+		OfficeBuildTools.Outcome outcome = tools(List.of(this.web), List.of()).check(Map.of(), null,
+				this.progress::add);
+		assertFalse(outcome.isSuccess());
+		assertEquals("quality_failed", outcome.getDetails().get("status"));
+		assertEquals("The tests passed, but the quality of the code did not. Fix each problem, as the rules can not"
+				+ " be changed or turned off: " + String.join("\n", this.qualityProblems), outcome.getMessage());
+		assertTrue(this.progress.contains("Checking the quality of the code"), this.progress.toString());
+	}
+
+	@Test
+	public void checksWithoutTheQualityOfTheCode() throws Exception {
+		this.qualityProblems.add("web/src/api.ts:2 eqeqeq: Expected '===' and instead saw '=='.");
+		OfficeBuildTools.Outcome outcome = tools(List.of(this.web), List.of()).check(false, Map.of(), null,
+				this.progress::add);
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals("Checked shop: built and tested web, the back end. Everything passed", outcome.getMessage());
+		assertEquals(List.of(List.of("-B", "install")), this.mavenRuns, "Quality not checked");
 	}
 
 	@Test

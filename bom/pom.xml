@@ -54,6 +54,7 @@
 		<mcp-sdk-version>2.2.0</mcp-sdk-version>
 		<tomcat-version>11.0.29</tomcat-version>
 		<slf4j-version>2.0.20</slf4j-version>
+		<pmd-version>7.30.0</pmd-version>
 	</properties>
 	<dependencyManagement>
 		<dependencies>
@@ -74,6 +75,19 @@
 				<groupId>net.officefloor.build</groupId>
 				<artifactId>officebuild_mcp</artifactId>
 				<version>${revision}</version>
+			</dependency>
+			<dependency>
+				<groupId>net.officefloor.build</groupId>
+				<artifactId>officebuild_quality</artifactId>
+				<version>${revision}</version>
+			</dependency>
+			<!-- ================================================ -->
+			<!-- PMD, for the quality of an application's back end, BSD style -->
+			<!-- ================================================ -->
+			<dependency>
+				<groupId>net.sourceforge.pmd</groupId>
+				<artifactId>pmd-java</artifactId>
+				<version>${pmd-version}</version>
 			</dependency>
 			<!-- ================================================ -->
 			<!-- MCP Java SDK, MIT -->

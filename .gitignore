@@ -6,6 +6,7 @@
 **/.settings
 
 **/target/
+**/node_modules/
 **/.flattened-pom.xml
 
 /.claude/

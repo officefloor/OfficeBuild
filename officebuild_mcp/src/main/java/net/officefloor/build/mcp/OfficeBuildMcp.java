@@ -219,16 +219,22 @@ public class OfficeBuildMcp {
 		List<SyncToolSpecification> specifications = new ArrayList<>(specifications(tools, json));
 		specifications.add(tool(json, "check", "Check the application",
 				"Builds every component and runs every test locally, against AWS Emulator, in a fixed order, stopping at"
-						+ " the first failure. Use after each change, before trying or deploying it."
-						+ " Gives a fixed status: checked, or check_failed with a message."
+						+ " the first failure. Then checks the quality of the code with OfficeBuild's rules, formatting"
+						+ " the front end first. The rules can not be changed or turned off, so fix each problem it gives."
+						+ " Use after each change, before trying or deploying it."
+						+ " Gives a fixed status: checked, check_failed with a message, or quality_failed when the tests"
+						+ " passed but the quality of the code did not. Given quality false, the quality is not checked."
 						+ " Given before, a commit, it checks the tests as they are now against that commit's code instead,"
 						+ " in a folder of its own, so shows whether they test what changed since: checked means every"
 						+ " test passed there, so they test none of it. not_checked means that code could not be made.",
 				"{\"type\":\"object\",\"properties\":{\"properties\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"},"
 						+ "\"description\":\"Build properties the application reads, given to Maven as -D\"},"
+						+ "\"quality\":{\"type\":\"boolean\",\"description\":\"Whether to check the quality of the code once"
+						+ " the tests pass. Default true\"},"
 						+ "\"before\":{\"type\":\"string\",\"description\":\"Commit whose code to check the tests against\"}}}",
 				(arguments, asker, progress, exchange) -> (arguments.get("before") == null)
-						? tools.check(strings(arguments.get("properties")), exchange, progress)
+						? tools.check(!Boolean.FALSE.equals(arguments.get("quality")), strings(arguments.get("properties")),
+								exchange, progress)
 						: tools.checkBefore(String.valueOf(arguments.get("before")), strings(arguments.get("properties")),
 								exchange, progress)));
 		for (ComponentServer component : components) {

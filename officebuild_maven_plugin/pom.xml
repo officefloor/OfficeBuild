@@ -53,6 +53,11 @@
 			<version>${maven-plugin-api-version}</version>
 			<scope>provided</scope>
 		</dependency>
+		<!-- Checking the quality of the application's code -->
+		<dependency>
+			<groupId>net.officefloor.build</groupId>
+			<artifactId>officebuild_quality</artifactId>
+		</dependency>
 		<!-- Running the application locally -->
 		<dependency>
 			<groupId>net.officefloor.build</groupId>

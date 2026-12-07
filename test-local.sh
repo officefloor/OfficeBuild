@@ -8,4 +8,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# The front end's checker, installed for the tests that run it, then tested on its own
+(cd officebuild_quality/web && pnpm install --frozen-lockfile && pnpm test)
+
 mvn -B -f bom/pom.xml install
