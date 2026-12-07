@@ -38,6 +38,11 @@ public class WindowServerTest {
 
 		private String answer = "### Page\n- Page Title: Shop";
 
+		/**
+		 * Answers given first, in order, before {@link #answer}.
+		 */
+		private final List<String> first = new ArrayList<>();
+
 		@Override
 		public String getComponent() {
 			return "playwright";
@@ -58,7 +63,8 @@ public class WindowServerTest {
 		public McpSchema.CallToolResult call(String name, Map<String, Object> arguments,
 				McpSyncServerExchange exchange, Consumer<String> progress) {
 			this.calls.add(name);
-			return McpSchema.CallToolResult.builder().addTextContent(this.answer).build();
+			String given = this.first.isEmpty() ? this.answer : this.first.remove(0);
+			return McpSchema.CallToolResult.builder().addTextContent(given).build();
 		}
 
 		@Override
@@ -112,6 +118,26 @@ public class WindowServerTest {
 				});
 		assertEquals(WindowServer.NOT_ALLOWED, ((Map<?, ?>) result.structuredContent()).get("status"));
 		assertEquals(List.of(), playwright.calls);
+	}
+
+	@Test
+	public void waitsForThePageOfAWindowOpenedAgain() {
+		WindowServer.pageWaitMillis = 1;
+		StandIn playwright = new StandIn();
+		// No page chosen, then a snapshot chooses it, and the call is tried again
+		playwright.first.addAll(List.of("### Error\nError: No open pages available.", "### Snapshot"));
+		McpSchema.CallToolResult result = new WindowServer(playwright).call("browser_wait_for",
+				Map.of("text", "Shop"), null, (message) -> {
+				});
+		assertEquals("### Page\n- Page Title: Shop", ComponentServer.text(result));
+		assertEquals(List.of("browser_wait_for", "browser_snapshot", "browser_wait_for"), playwright.calls);
+
+		// Only so long
+		playwright.calls.clear();
+		playwright.answer = "### Error\nError: No open pages available.";
+		result = new WindowServer(playwright).call("browser_wait_for", Map.of("text", "Shop"), null, (message) -> {
+		});
+		assertEquals(WindowServer.PAGE_TRIES * 2 - 1, playwright.calls.size());
 	}
 
 	@Test

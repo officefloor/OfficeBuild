@@ -61,6 +61,19 @@ public class WindowServer implements ComponentServer {
 	 */
 	private static final List<String> HOSTS = List.of("localhost", "127.0.0.1");
 
+	/**
+	 * Most times a call is tried again while Playwright, just attached to a
+	 * window that opened again, has no page chosen. Some of its tools, such as
+	 * <code>browser_wait_for</code>, use only a page already chosen, while a
+	 * snapshot chooses the window's page, so one is taken before each try.
+	 */
+	static final int PAGE_TRIES = 10;
+
+	/**
+	 * Time between those tries.
+	 */
+	static long pageWaitMillis = 200;
+
 	private final ComponentServer playwright;
 
 	private final List<McpSchema.Tool> tools;
@@ -162,6 +175,18 @@ public class WindowServer implements ComponentServer {
 		}
 		McpSchema.CallToolResult result = this.playwright.call(name, arguments, exchange, progress);
 		String text = ComponentServer.text(result);
+		for (int tries = 1; (tries < PAGE_TRIES) && text.contains("No open pages available"); tries++) {
+			// Attached afresh to a window opened again, so choose its page
+			try {
+				Thread.sleep(pageWaitMillis);
+			} catch (InterruptedException ex) {
+				Thread.currentThread().interrupt();
+				break;
+			}
+			this.playwright.call("browser_snapshot", Map.of(), exchange, progress);
+			result = this.playwright.call(name, arguments, exchange, progress);
+			text = ComponentServer.text(result);
+		}
 		if (text.contains("ECONNREFUSED") || text.contains("retrieving websocket url")) {
 			return failure(WINDOW_NOT_OPEN, "The application's window is not open. Running the application opens it");
 		}
