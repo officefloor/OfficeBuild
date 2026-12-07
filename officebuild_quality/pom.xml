@@ -21,6 +21,17 @@
 			<groupId>net.sourceforge.pmd</groupId>
 			<artifactId>pmd-java</artifactId>
 		</dependency>
+		<!-- JaCoCo, EPL 2.0, reading what the tests ran of the back end -->
+		<dependency>
+			<groupId>org.jacoco</groupId>
+			<artifactId>org.jacoco.core</artifactId>
+		</dependency>
+		<!-- Measuring a back end, to test reading what it ran -->
+		<dependency>
+			<groupId>org.jacoco</groupId>
+			<artifactId>org.jacoco.agent</artifactId>
+			<scope>test</scope>
+		</dependency>
 		<dependency>
 			<groupId>org.junit.jupiter</groupId>
 			<artifactId>junit-jupiter</artifactId>
@@ -39,6 +50,7 @@
 				<targetPath>net/officefloor/build/quality/web</targetPath>
 				<includes>
 					<include>quality.js</include>
+					<include>coverage.js</include>
 					<include>package.json</include>
 					<include>pnpm-lock.yaml</include>
 				</includes>

@@ -55,6 +55,7 @@
 		<tomcat-version>11.0.29</tomcat-version>
 		<slf4j-version>2.0.20</slf4j-version>
 		<pmd-version>7.30.0</pmd-version>
+		<jacoco-version>0.8.16</jacoco-version>
 	</properties>
 	<dependencyManagement>
 		<dependencies>
@@ -88,6 +89,19 @@
 				<groupId>net.sourceforge.pmd</groupId>
 				<artifactId>pmd-java</artifactId>
 				<version>${pmd-version}</version>
+			</dependency>
+			<!-- ================================================ -->
+			<!-- JaCoCo, for the coverage of an application's back end by its tests, EPL 2.0, used only while testing -->
+			<!-- ================================================ -->
+			<dependency>
+				<groupId>org.jacoco</groupId>
+				<artifactId>org.jacoco.agent</artifactId>
+				<version>${jacoco-version}</version>
+			</dependency>
+			<dependency>
+				<groupId>org.jacoco</groupId>
+				<artifactId>org.jacoco.core</artifactId>
+				<version>${jacoco-version}</version>
 			</dependency>
 			<!-- ================================================ -->
 			<!-- MCP Java SDK, MIT -->

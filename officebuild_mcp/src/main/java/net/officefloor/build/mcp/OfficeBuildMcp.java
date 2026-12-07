@@ -224,6 +224,8 @@ public class OfficeBuildMcp {
 						+ " Use after each change, before trying or deploying it."
 						+ " Gives a fixed status: checked, check_failed with a message, or quality_failed when the tests"
 						+ " passed but the quality of the code did not. Given quality false, the quality is not checked."
+						+ " Given since, a commit, it also measures how many of the lines changed since then the tests ran,"
+						+ " for the back end and the front end each, as coverage."
 						+ " Given before, a commit, it checks the tests as they are now against that commit's code instead,"
 						+ " in a folder of its own, so shows whether they test what changed since: checked means every"
 						+ " test passed there, so they test none of it. not_checked means that code could not be made.",
@@ -231,10 +233,12 @@ public class OfficeBuildMcp {
 						+ "\"description\":\"Build properties the application reads, given to Maven as -D\"},"
 						+ "\"quality\":{\"type\":\"boolean\",\"description\":\"Whether to check the quality of the code once"
 						+ " the tests pass. Default true\"},"
+						+ "\"since\":{\"type\":\"string\",\"description\":\"Commit the lines changed since are measured\"},"
 						+ "\"before\":{\"type\":\"string\",\"description\":\"Commit whose code to check the tests against\"}}}",
 				(arguments, asker, progress, exchange) -> (arguments.get("before") == null)
-						? tools.check(!Boolean.FALSE.equals(arguments.get("quality")), strings(arguments.get("properties")),
-								exchange, progress)
+						? tools.check(!Boolean.FALSE.equals(arguments.get("quality")),
+								(arguments.get("since") == null) ? null : String.valueOf(arguments.get("since")),
+								strings(arguments.get("properties")), exchange, progress)
 						: tools.checkBefore(String.valueOf(arguments.get("before")), strings(arguments.get("properties")),
 								exchange, progress)));
 		for (ComponentServer component : components) {

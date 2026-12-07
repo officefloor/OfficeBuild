@@ -44,6 +44,8 @@ public class CoordinateTest {
 	 */
 	private final List<String> qualityProblems = new ArrayList<>();
 
+	private final List<Map<String, String>> mavenEnvironments = new ArrayList<>();
+
 	private final List<String> progress = new ArrayList<>();
 
 	/**
@@ -77,6 +79,12 @@ public class CoordinateTest {
 	private OfficeBuildTools tools(List<ComponentServer> components, List<String> problems) {
 		return new OfficeBuildTools(this.folder, (directory, arguments, environment, output) -> {
 			this.mavenRuns.add(arguments);
+			this.mavenEnvironments.add(environment);
+			if (arguments.contains(OfficeBuildTools.PLUGIN + ":coverage")) {
+				output.accept("[INFO] OFFICEBUILD_COVERAGE {\"status\":\"measured\",\"backEnd\":{\"lines\":10,"
+						+ "\"covered\":8},\"frontEnd\":{\"lines\":4,\"covered\":1}}");
+				return 0;
+			}
 			if (arguments.contains(OfficeBuildTools.PLUGIN + ":quality")) {
 				this.qualityProblems.forEach((problem) -> output.accept("[ERROR] " + problem));
 				return this.qualityProblems.isEmpty() ? 0 : 1;
@@ -121,7 +129,7 @@ public class CoordinateTest {
 				this.progress::add);
 		assertTrue(outcome.isSuccess(), outcome.getMessage());
 		assertEquals("Checked shop: built and tested web, the back end, and checked the quality of the code."
-				+ " Everything passed", outcome.getMessage());
+				+ " Everything passed.", outcome.getMessage());
 		assertEquals("checked", outcome.getDetails().get("status"));
 
 		// The component built then tested, before the back end built and tested, then the quality of the code
@@ -168,12 +176,41 @@ public class CoordinateTest {
 	}
 
 	@Test
+	public void checkMeasuresHowMuchOfTheChangeTheTestsRan() throws Exception {
+		Path measures = this.folder.resolve("target/officebuild/coverage");
+		Files.createDirectories(measures);
+		Files.writeString(measures.resolve("backend.exec"), "from an earlier run");
+		OfficeBuildTools.Outcome outcome = tools(List.of(this.web), List.of()).check(true, "abc123", Map.of(), null,
+				this.progress::add);
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals("Checked shop: built and tested web, the back end, and checked the quality of the code."
+				+ " Everything passed. The tests ran 8 of 10 of the back end's changed lines, and 1 of 4 of the front"
+				+ " end's.", outcome.getMessage());
+		assertEquals(Map.of("status", "measured", "backEnd", Map.of("lines", 10, "covered", 8), "frontEnd",
+				Map.of("lines", 4, "covered", 1)), outcome.getDetails().get("coverage"));
+		assertFalse(Files.exists(measures), "Measured afresh");
+
+		// The tests measured, then the change's lines worked out from them
+		assertEquals(List.of(List.of("-B", "install"),
+				List.of("-B", "--fail-at-end", OfficeBuildTools.PLUGIN + ":quality"),
+				List.of("-B", OfficeBuildTools.PLUGIN + ":coverage", "-Dofficebuild.since=abc123")), this.mavenRuns);
+		Map<String, String> measuring = Map.of("OFFICEBUILD_COVERAGE", measures.toAbsolutePath().toString());
+		assertEquals(List.of(measuring, Map.of(), measuring), this.mavenEnvironments);
+
+		// Only a commit
+		OfficeBuildTools.Outcome refused = tools(List.of(this.web), List.of()).check(true, "--output=x", Map.of(),
+				null, this.progress::add);
+		assertFalse(refused.isSuccess());
+		assertEquals(3, this.mavenRuns.size(), "Nothing run");
+	}
+
+	@Test
 	public void checksWithoutTheQualityOfTheCode() throws Exception {
 		this.qualityProblems.add("web/src/api.ts:2 eqeqeq: Expected '===' and instead saw '=='.");
 		OfficeBuildTools.Outcome outcome = tools(List.of(this.web), List.of()).check(false, Map.of(), null,
 				this.progress::add);
 		assertTrue(outcome.isSuccess(), outcome.getMessage());
-		assertEquals("Checked shop: built and tested web, the back end. Everything passed", outcome.getMessage());
+		assertEquals("Checked shop: built and tested web, the back end. Everything passed.", outcome.getMessage());
 		assertEquals(List.of(List.of("-B", "install")), this.mavenRuns, "Quality not checked");
 	}
 

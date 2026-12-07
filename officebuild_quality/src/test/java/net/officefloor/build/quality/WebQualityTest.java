@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -121,6 +122,30 @@ public class WebQualityTest {
 		IOException failure = assertThrows(IOException.class,
 				() -> quality.check(this.folder, this.folder.resolve("web")));
 		assertTrue(failure.getMessage().contains("node: not found"), failure.getMessage());
+	}
+
+	@Test
+	public void readsWhichLinesTheTestsRan() throws Exception {
+		WebQuality quality = new WebQuality((directory, command, output) -> {
+			this.commands.add(command);
+			output.accept("OFFICEBUILD_LINES src/api.ts\t1,3\t4");
+			output.accept("OFFICEBUILD_LINES src/none.ts\t\t2");
+			output.accept("Other output");
+			return 0;
+		}, CHECKER);
+		Map<String, Map<Integer, Boolean>> lines = quality.coverage(this.folder, this.folder.resolve("web"),
+				this.folder.resolve("coverage"));
+		assertEquals(Map.of("web/src/api.ts", Map.of(1, true, 3, true, 4, false), "web/src/none.ts", Map.of(2, false)),
+				lines);
+		assertEquals(List.of("node", CHECKER.resolve("coverage.js").toString(), this.folder.resolve("web").toString(),
+				this.folder.resolve("coverage").toString()), this.commands.get(0));
+	}
+
+	@Test
+	public void nothingBuiltNoLines() throws Exception {
+		Files.createDirectories(this.folder.resolve("web"));
+		assertEquals(Map.of(), this.checker().coverage(this.folder, this.folder.resolve("web"),
+				this.folder.resolve("coverage")));
 	}
 
 	private WebQuality checker() {

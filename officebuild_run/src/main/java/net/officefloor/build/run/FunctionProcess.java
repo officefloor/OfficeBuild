@@ -126,6 +126,7 @@ public class FunctionProcess implements FunctionInvoker, AutoCloseable {
 		if (debugPort > 0) {
 			command.add("-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=127.0.0.1:" + debugPort);
 		}
+		command.addAll(Coverage.javaArguments(Coverage.folder()));
 		command.addAll(List.of("-cp", String.join(java.io.File.pathSeparator, entries), FunctionRunner.class.getName(),
 				String.valueOf(port), handler));
 		ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);

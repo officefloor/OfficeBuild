@@ -259,7 +259,7 @@ The goal `officebuild:usage` asks the log group of the application's last run a 
 
 The MCP server's tools `run`, `stop` and `usage` use them. `run` builds first, then starts `officebuild:run`, keeping it running, and answers once it gives its status, with `build_failed` if the build fails. Running again stops it first, and the server stops it when it stops itself. `stop` answers at once, even while a run is still building: that run then answers `stopped` and starts nothing. `build`, `check` and `deploy` stop it first, as building rewrites what it runs from, the back end's classes and the front end's built files. Until then it keeps running as the person left it, so the AI sees and works its window, and OfficeAssistant closes the window once it stops. Builds never overlap, so a run's build and the AI's own wait for each other.
 
-`check` answers a fixed status too: `checked` when everything built and every test passed, `quality_failed` when they passed but the quality of the code did not, as in Code quality, or `check_failed` with a message saying what failed. So OfficeAssistant's release run judges each stage from the status, never from the message.
+`check` answers a fixed status too: `checked` when everything built and every test passed, with `coverage` when given `since`, as in Coverage, `quality_failed` when they passed but the quality of the code did not, as in Code quality, or `check_failed` with a message saying what failed. So OfficeAssistant's release run judges each stage from the status, never from the message.
 
 Given `before`, a commit, `check` runs the tests as they are now against that commit's code instead, so shows whether they test what changed since. It makes a Git worktree of the commit in a folder of its own, puts `tests` in it as the project has them, committed or not, leaving out what Git ignores, and starts the components' MCP servers there. The back end is verified, never installed, so what is installed stays the project's own. The worktree is removed after. `checked` means every test passed there, so the tests test none of the change. `check_failed` means one failed. `not_checked` means that code could not be made, such as a commit not found or a component's server not starting. OfficeAssistant's tests stage fails as `not_testing_change` on `checked`, and as `not_checked` on `not_checked`, each a try. See step 10 of Building it in OfficeAssistant's `docs/lifecycle.md`.
 
@@ -273,6 +273,17 @@ Given `before`, a commit, `check` runs the tests as they are now against that co
 `officebuild:quality` checks a module: its Java, and its front end when it holds a `package.json`. It has no settings and can not be skipped. Each problem is an `[ERROR]` line, with its file, line and rule, and any fails the build. So a developer checks as OfficeAssistant does.
 
 `check` runs it once every test passes, answering `quality_failed` with the problems. Given `quality` false, it leaves it out, as OfficeAssistant's tests stage does, the prototype's code being made clean only in the next stage. `build` never runs it, so prototyping stays quick. Java formatting is left out, as no formatter for the tab style has an Apache licence.
+
+### Coverage
+
+Given `since`, a commit, `check` measures how much of the change the tests run: of the lines holding code that were added or changed since then, how many the tests ran, for the back end and the front end each. It answers `coverage`, `measured` with `backEnd` and `frontEnd`, each with its `lines` and those `covered`, or `not_measured`. It is only recorded, never failing the check.
+
+* **What is measured** is named by the environment variable `OFFICEBUILD_COVERAGE`, a folder, which `check` sets for the run of the tests, emptied first. Without it nothing is measured.
+* **The back end** runs with JaCoCo's agent in the function's JVM, from `officebuild_run`'s `Coverage`, which writes `backend.exec`. JaCoCo is EPL 2.0, used only while testing, and Maven downloads it as any dependency. `BackEndCoverage` reads it against the built classes.
+* **The front end** is measured by Chromium around each page, through the template's Playwright fixture, `tests/fixtures.ts`, which writes `frontend-*.json`. Vite writes source maps only when measuring, so `web/coverage.js` leads what ran back to the lines of the front end's own code. A line the source maps lead to holds code, so comments and blank lines are not counted. Code no test loaded counts as not run. Code Vite leaves out of the build is not counted.
+* **The lines changed** are found by `ChangedLines` with Git: changed since the commit, committed or not, and every line of a file Git does not yet know.
+
+`officebuild:coverage -Dofficebuild.since=<commit>` works out the figures from what the tests measured, writing one line, `OFFICEBUILD_COVERAGE` and its JSON, as `officebuild:usage` does.
 
 Not yet: only one function runs locally; storage's addresses for the browser, served through `LocalFunctionUrl`'s `/.local/s3/`; and asking AWS once live.
 

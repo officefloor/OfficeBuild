@@ -45,6 +45,11 @@
 			</exclusions>
 		</dependency>
 		<!-- The extension running the application for the black box tests -->
+		<!-- The agent measuring what the tests run of the back end, only when asked -->
+		<dependency>
+			<groupId>org.jacoco</groupId>
+			<artifactId>org.jacoco.agent</artifactId>
+		</dependency>
 		<dependency>
 			<groupId>org.junit.jupiter</groupId>
 			<artifactId>junit-jupiter-api</artifactId>

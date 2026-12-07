@@ -48,7 +48,7 @@ public class WebQuality {
 	/**
 	 * The checker's files.
 	 */
-	public static final List<String> FILES = List.of("quality.js", "package.json", "pnpm-lock.yaml");
+	public static final List<String> FILES = List.of("quality.js", "coverage.js", "package.json", "pnpm-lock.yaml");
 
 	/**
 	 * The checker's script.
@@ -60,6 +60,13 @@ public class WebQuality {
 	private static final String PROBLEM_LINE = "OFFICEBUILD_PROBLEM ";
 
 	private static final String MORE_LINE = "OFFICEBUILD_MORE ";
+
+	private static final String LINES_LINE = "OFFICEBUILD_LINES ";
+
+	/**
+	 * Works out which lines the tests ran.
+	 */
+	private static final String COVERAGE_SCRIPT = "coverage.js";
 
 	/**
 	 * Lines of output given when the checker could not check.
@@ -232,6 +239,56 @@ public class WebQuality {
 			throw new IOException("The front end's checker failed without saying why: " + tail(output));
 		}
 		return new Answer(formatted, problems, more);
+	}
+
+	/**
+	 * Works out which lines of the front end's code its tests ran, from what
+	 * the template's Playwright fixture measured, and its build's source maps.
+	 *
+	 * @param root     Application's folder, which the files are relative to.
+	 * @param frontEnd Front end's folder, with its built files in
+	 *                 <code>dist</code>.
+	 * @param measures Folder of what was measured.
+	 * @return For each file, whether each line holding code was run.
+	 * @throws IOException          If it could not be worked out.
+	 * @throws InterruptedException If interrupted.
+	 */
+	public Map<String, Map<Integer, Boolean>> coverage(Path root, Path frontEnd, Path measures)
+			throws IOException, InterruptedException {
+		Path folder = frontEnd.toAbsolutePath().normalize();
+		Path from = root.toAbsolutePath().normalize();
+		String prefix = folder.startsWith(from) && !folder.equals(from)
+				? from.relativize(folder).toString().replace('\\', '/') + "/"
+				: "";
+		List<String> output = new ArrayList<>();
+		int exit = this.commands.run(folder, List.of("node", this.installed.resolve(COVERAGE_SCRIPT).toAbsolutePath()
+				.toString(), folder.toString(), measures.toAbsolutePath().toString()), output::add);
+		if (exit != 0) {
+			throw new IOException("What the front end's tests ran could not be worked out: " + tail(output));
+		}
+		Map<String, Map<Integer, Boolean>> lines = new java.util.TreeMap<>();
+		for (String line : output) {
+			if (line.startsWith(LINES_LINE)) {
+				String[] parts = line.substring(LINES_LINE.length()).split("\t", -1);
+				if (parts.length == 3) {
+					Map<Integer, Boolean> ran = new java.util.TreeMap<>();
+					numbers(parts[1]).forEach((number) -> ran.put(number, true));
+					numbers(parts[2]).forEach((number) -> ran.put(number, false));
+					lines.put(prefix + parts[0], ran);
+				}
+			}
+		}
+		return lines;
+	}
+
+	private static List<Integer> numbers(String list) {
+		List<Integer> numbers = new ArrayList<>();
+		for (String each : list.split(",")) {
+			if (!each.isBlank()) {
+				numbers.add(number(each));
+			}
+		}
+		return numbers;
 	}
 
 	private static int number(String text) {

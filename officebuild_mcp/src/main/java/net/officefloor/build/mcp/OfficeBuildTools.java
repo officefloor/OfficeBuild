@@ -89,6 +89,24 @@ public class OfficeBuildTools {
 	static final String CATALOGUE_ANSWER = "OFFICEBUILD_CATALOGUE ";
 
 	/**
+	 * Start of the line answering how much of the change the tests ran, as
+	 * <code>CoverageMojo.ANSWER_LINE</code>.
+	 */
+	static final String COVERAGE_ANSWER = "OFFICEBUILD_COVERAGE ";
+
+	/**
+	 * Environment variable naming the folder what the tests run is measured
+	 * into, as <code>Coverage.FOLDER</code>.
+	 */
+	static final String COVERAGE_FOLDER = "OFFICEBUILD_COVERAGE";
+
+	/**
+	 * Folder what the tests run is measured into, within the project, as
+	 * <code>CoverageMojo.MEASURES</code>.
+	 */
+	static final String COVERAGE_MEASURES = "target/officebuild/coverage";
+
+	/**
 	 * Detail giving a tool's fixed status, such as of running or checking the
 	 * application.
 	 */
@@ -714,7 +732,35 @@ public class OfficeBuildTools {
 	public Outcome check(boolean isQuality, Map<String, String> properties,
 			io.modelcontextprotocol.server.McpSyncServerExchange exchange, Consumer<String> progress)
 			throws Exception {
-		return this.check(properties, exchange, progress, "install", isQuality);
+		return this.check(isQuality, null, properties, exchange, progress);
+	}
+
+	/**
+	 * Checks the application, as {@link #check(boolean, Map, io.modelcontextprotocol.server.McpSyncServerExchange, Consumer)}
+	 * does, and measures how many of the lines changed since a commit the tests
+	 * ran.
+	 *
+	 * @param isQuality  Whether to check the quality of the code, once the
+	 *                   tests pass.
+	 * @param since      Commit the lines changed since are measured, or
+	 *                   <code>null</code> to not measure.
+	 * @param properties Build properties.
+	 * @param exchange   Exchange with the agent's client, or <code>null</code>.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, as for checking, with <code>coverage</code> once
+	 *         everything passed: <code>measured</code> with <code>backEnd</code>
+	 *         and <code>frontEnd</code>, each with its <code>lines</code> and
+	 *         those <code>covered</code>, or <code>not_measured</code>.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome check(boolean isQuality, String since, Map<String, String> properties,
+			io.modelcontextprotocol.server.McpSyncServerExchange exchange, Consumer<String> progress)
+			throws Exception {
+		if ((since != null) && !REVISION.matcher(since).matches()) {
+			return new Outcome(false, "Give the commit the lines changed since are measured",
+					Map.of(STATUS, CHECK_FAILED));
+		}
+		return this.check(properties, exchange, progress, "install", isQuality, since);
 	}
 
 	/**
@@ -722,8 +768,16 @@ public class OfficeBuildTools {
 	 * and whether to check the quality of its code.
 	 */
 	private Outcome check(Map<String, String> properties, io.modelcontextprotocol.server.McpSyncServerExchange exchange,
-			Consumer<String> progress, String goal, boolean isQuality) throws Exception {
+			Consumer<String> progress, String goal, boolean isQuality, String since) throws Exception {
 		Project project = Project.find(this.folder);
+
+		// Measured afresh, so only this run's tests count
+		Map<String, String> environment = Map.of();
+		if (since != null) {
+			Path measures = project.getFolder().resolve(COVERAGE_MEASURES).toAbsolutePath();
+			Git.delete(measures);
+			environment = Map.of(COVERAGE_FOLDER, measures.toString());
+		}
 		this.stopToBuild(progress);
 		List<String> checked = new ArrayList<>();
 		Outcome failed = this.components(List.of(ComponentServer.BUILD_TOOL, ComponentServer.TEST_TOOL), exchange,
@@ -736,7 +790,7 @@ public class OfficeBuildTools {
 		progress.accept("Building and testing the back end");
 		List<String> arguments = new ArrayList<>(List.of("-B", goal));
 		arguments.addAll(properties(properties));
-		Run run = this.run(project, arguments, Map.of(), progress);
+		Run run = this.run(project, arguments, environment, progress);
 		if (!run.isSuccess()) {
 			return status(run.failure("Building or testing the back end failed"), CHECK_FAILED);
 		}
@@ -756,8 +810,46 @@ public class OfficeBuildTools {
 			}
 			done += ", and checked the quality of the code";
 		}
-		return new Outcome(true, "Checked " + project.getApplication() + ": " + done + ". Everything passed",
-				Map.of(STATUS, CHECKED, "checked", checked));
+		Map<String, Object> details = new LinkedHashMap<>();
+		details.put(STATUS, CHECKED);
+		details.put("checked", checked);
+		String measured = "";
+		if (since != null) {
+			Map<String, Object> coverage = this.coverage(project, since, environment, progress);
+			details.put("coverage", coverage);
+			if ("measured".equals(coverage.get(STATUS))) {
+				measured = " The tests ran " + figure(coverage.get("backEnd")) + " of the back end's changed lines, and "
+						+ figure(coverage.get("frontEnd")) + " of the front end's.";
+			}
+		}
+		return new Outcome(true, "Checked " + project.getApplication() + ": " + done + ". Everything passed."
+				+ measured, details);
+	}
+
+	/**
+	 * Works out how many of the lines changed since a commit the tests ran.
+	 */
+	private Map<String, Object> coverage(Project project, String since, Map<String, String> environment,
+			Consumer<String> progress) throws Exception {
+		progress.accept("Measuring how much of the change the tests ran");
+		Run run = this.run(project, List.of("-B", PLUGIN + ":coverage", "-Dofficebuild.since=" + since), environment,
+				progress);
+		for (String line : run.lines) {
+			int index = line.indexOf(COVERAGE_ANSWER);
+			if (index >= 0) {
+				@SuppressWarnings("unchecked")
+				Map<String, Object> read = mapper.readValue(line.substring(index + COVERAGE_ANSWER.length()), Map.class);
+				return read;
+			}
+		}
+		return Map.of(STATUS, "not_measured", "message", "What the tests ran could not be worked out");
+	}
+
+	private static String figure(Object figure) {
+		if (figure instanceof Map<?, ?> map) {
+			return map.get("covered") + " of " + map.get("lines");
+		}
+		return "none";
 	}
 
 	/**
@@ -805,7 +897,7 @@ public class OfficeBuildTools {
 						return notChecked(String.join("\n", problems));
 					}
 					OfficeBuildTools tools = new OfficeBuildTools(there, this.maven, this.passwords, components, List.of());
-					Outcome outcome = tools.check(properties, exchange, progress, "verify", false);
+					Outcome outcome = tools.check(properties, exchange, progress, "verify", false, null);
 					if (outcome.isSuccess()) {
 						return new Outcome(true, "Every test passed against the code of " + before
 								+ ", so the tests test nothing changed since", Map.of(STATUS, CHECKED));

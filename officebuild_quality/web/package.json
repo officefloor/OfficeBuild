@@ -2,7 +2,7 @@
   "name": "officebuild-quality-web",
   "version": "1.0.0",
   "private": true,
-  "description": "Formats and checks the code of an application's front end, with rules held here, never in the front end. Run by OfficeBuild's quality goal.",
+  "description": "Formats and checks the code of an application's front end, with rules held here, never in the front end, and measures what its tests ran. Run by OfficeBuild's quality and coverage goals.",
   "license": "Apache-2.0",
   "type": "module",
   "engines": {
@@ -13,11 +13,13 @@
   },
   "dependencies": {
     "@eslint/js": "10.0.1",
+    "@jridgewell/trace-mapping": "0.3.31",
     "eslint": "10.16.0",
     "eslint-plugin-react-hooks": "7.1.1",
     "prettier": "3.10.2",
     "typescript": "6.0.3",
-    "typescript-eslint": "8.74.0"
+    "typescript-eslint": "8.74.0",
+    "v8-to-istanbul": "9.3.0"
   },
   "packageManager": "pnpm@12.26.0"
 }
