@@ -66,7 +66,9 @@ public class OfficeBuildMcp {
 	 *             <code>--window ADDRESS</code> to offer the tools of the
 	 *             window at that remote debugging address,
 	 *             <code>--requests FILE</code> to record each request the
-	 *             application answers while run, <code>--prototyping</code> to
+	 *             application answers while run, <code>--tests FOLDER</code>
+	 *             to write how far the tests have got as they run, as
+	 *             {@link TestProgress}, <code>--prototyping</code> to
 	 *             serve prototyping, where tests never run and
 	 *             <code>check</code> is not offered, then the optional folder of
 	 *             the application's project.
@@ -77,6 +79,7 @@ public class OfficeBuildMcp {
 		String window = null;
 		Path requests = null;
 		boolean prototyping = false;
+		Path tests = null;
 		Path givenFolder = null;
 		for (int i = 0; i < args.length; i++) {
 			String argument = args[i];
@@ -103,6 +106,13 @@ public class OfficeBuildMcp {
 				requests = Path.of(args[++i]);
 			} else if (argument.startsWith("--requests=")) {
 				requests = Path.of(argument.substring("--requests=".length()));
+			} else if ("--tests".equals(argument)) {
+				if ((i + 1) >= args.length) {
+					throw new IllegalArgumentException("--tests needs the folder to write how far the tests have got");
+				}
+				tests = Path.of(args[++i]);
+			} else if (argument.startsWith("--tests=")) {
+				tests = Path.of(argument.substring("--tests=".length()));
 			} else if (argument.startsWith("-")) {
 				throw new IllegalArgumentException("Unknown option " + argument);
 			} else if (givenFolder != null) {
@@ -134,6 +144,13 @@ public class OfficeBuildMcp {
 		}
 		OfficeBuildTools tools = new OfficeBuildTools(folder, Maven.installed(), passwords, components, problems,
 				(other, otherProblems) -> startComponents(other, json, otherProblems)).recordRequests(requests).prototyping(prototyping);
+		if (tests != null) {
+			try {
+				tools.testProgress(new TestProgress(tests), TestProgress.CHANGE);
+			} catch (java.io.IOException ex) {
+				System.err.println("How far the tests have got can not be shown, as " + tests + " could not be written");
+			}
+		}
 		if (windowServer != null) {
 			// Once run, its window opens on it, so the AI waits for it
 			windowServer.whileRunning(tools::isRunning);

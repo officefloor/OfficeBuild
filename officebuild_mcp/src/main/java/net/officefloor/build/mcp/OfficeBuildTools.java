@@ -249,6 +249,16 @@ public class OfficeBuildTools {
 	private volatile Path requests = null;
 
 	/**
+	 * Writes how far the tests have got, or <code>null</code>.
+	 */
+	private TestProgress testProgress = null;
+
+	/**
+	 * Kind of run of the tests written.
+	 */
+	private String testsKind = TestProgress.CHANGE;
+
+	/**
 	 * Whether serving prototyping, where tests are never run.
 	 */
 	private volatile boolean prototyping = false;
@@ -380,6 +390,20 @@ public class OfficeBuildTools {
 	}
 
 	/**
+	 * Has the tools write how far the tests have got as they run.
+	 *
+	 * @param testProgress {@link TestProgress}, or <code>null</code> for none.
+	 * @param kind         Kind of run, {@link TestProgress#CHANGE} or
+	 *                     {@link TestProgress#BEFORE}.
+	 * @return <code>this</code>.
+	 */
+	public OfficeBuildTools testProgress(TestProgress testProgress, String kind) {
+		this.testProgress = testProgress;
+		this.testsKind = kind;
+		return this;
+	}
+
+	/**
 	 * Indicates whether the tools serve prototyping.
 	 *
 	 * @return <code>true</code> when prototyping.
@@ -408,7 +432,8 @@ public class OfficeBuildTools {
 			arguments.add("-DskipTests");
 		}
 		arguments.addAll(properties(properties));
-		Run run = this.run(project, arguments, Map.of(), progress);
+		Run run = isTestsRun ? this.runTests(project, arguments, Map.of(), progress)
+				: this.run(project, arguments, Map.of(), progress);
 		return run.isSuccess()
 				? new Outcome(true, "Built " + project.getApplication() + (isTestsRun ? ", with its tests passing" : ""),
 						Map.of())
@@ -890,7 +915,7 @@ public class OfficeBuildTools {
 		progress.accept("Building and testing the back end");
 		List<String> arguments = new ArrayList<>(List.of("-B", goal));
 		arguments.addAll(properties(properties));
-		Run run = this.run(project, arguments, environment, progress);
+		Run run = this.runTests(project, arguments, environment, progress);
 		if (!run.isSuccess()) {
 			return status(run.failure("Building or testing the back end failed"), CHECK_FAILED);
 		}
@@ -1051,7 +1076,8 @@ public class OfficeBuildTools {
 					if (!problems.isEmpty()) {
 						return notChecked(String.join("\n", problems));
 					}
-					OfficeBuildTools tools = new OfficeBuildTools(there, this.maven, this.passwords, components, List.of());
+					OfficeBuildTools tools = new OfficeBuildTools(there, this.maven, this.passwords, components, List.of())
+							.testProgress(this.testProgress, TestProgress.BEFORE);
 					Outcome outcome = tools.check(properties, exchange, progress, "verify", false, null);
 					if (outcome.isSuccess()) {
 						return new Outcome(true, "Every test passed against the code of " + before
@@ -1364,14 +1390,45 @@ public class OfficeBuildTools {
 		}
 	}
 
+	private Run runTests(Project project, List<String> arguments, Map<String, String> environment,
+			Consumer<String> progress) throws Exception {
+		if (this.testProgress == null) {
+			return this.run(project, arguments, environment, progress);
+		}
+		TestProgress.Run tests = this.testProgress.begin(this.testsKind);
+		Map<String, String> testing = new java.util.HashMap<>(environment);
+		testing.putAll(tests.environment());
+		boolean isPassed = false;
+		try {
+			Run run = this.run(project, arguments, testing, progress, tests::line);
+			isPassed = run.isSuccess();
+			return run;
+		} finally {
+			tests.end(isPassed);
+		}
+	}
+
+	/**
+	 * Runs Maven.
+	 */
 	private Run run(Project project, List<String> arguments, Map<String, String> environment,
 			Consumer<String> progress) throws Exception {
+		return this.run(project, arguments, environment, progress, (line) -> {
+		});
+	}
+
+	/**
+	 * Runs Maven, giving each line to a listener.
+	 */
+	private Run run(Project project, List<String> arguments, Map<String, String> environment,
+			Consumer<String> progress, Consumer<String> listener) throws Exception {
 		List<String> lines = new ArrayList<>();
 		int exit;
 		this.building.lock();
 		try {
 			exit = this.maven.run(project.getFolder(), arguments, environment, (line) -> {
 				lines.add(line);
+				listener.accept(line);
 				if (line.startsWith("[INFO] ")) {
 					String message = line.substring("[INFO] ".length());
 					if (!message.isBlank() && ROUTINE.stream().noneMatch(message::startsWith)
