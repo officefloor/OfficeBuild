@@ -154,6 +154,41 @@ public class WindowServerTest {
 	}
 
 	@Test
+	public void waitsForTheWindowWhileTheApplicationRuns() {
+		long waited = WindowServer.openWaitMillis;
+		WindowServer.openWaitMillis = 2_000;
+		try {
+			StandIn playwright = new StandIn();
+			// The window opens a moment after the application answers
+			playwright.first.addAll(List.of("Error: connect ECONNREFUSED 127.0.0.1:9222",
+					"Error: connect ECONNREFUSED 127.0.0.1:9222"));
+			List<String> said = new ArrayList<>();
+			McpSchema.CallToolResult result = new WindowServer(playwright).whileRunning(() -> true)
+					.call("browser_snapshot", Map.of(), null, said::add);
+			assertFalse(Boolean.TRUE.equals(result.isError()), ComponentServer.text(result));
+			assertEquals("### Page\n- Page Title: Shop", ComponentServer.text(result));
+			assertEquals(List.of("Waiting for the application's window to open"), said);
+
+			// Not running, so answered at once
+			playwright.answer = "Error: connect ECONNREFUSED 127.0.0.1:9222";
+			long started = System.nanoTime();
+			result = new WindowServer(playwright).whileRunning(() -> false).call("browser_snapshot", Map.of(), null,
+					(message) -> {
+					});
+			assertEquals(WindowServer.WINDOW_NOT_OPEN, ((Map<?, ?>) result.structuredContent()).get("status"));
+			assertTrue(System.nanoTime() - started < 1_000_000_000L, "Not waited");
+
+			// Running, but it never opens, so said once waited for
+			result = new WindowServer(playwright).whileRunning(() -> true).call("browser_snapshot", Map.of(), null,
+					(message) -> {
+					});
+			assertEquals(WindowServer.WINDOW_NOT_OPEN, ((Map<?, ?>) result.structuredContent()).get("status"));
+		} finally {
+			WindowServer.openWaitMillis = waited;
+		}
+	}
+
+	@Test
 	public void startsPlaywrightAttachedToTheWindow() {
 		assertEquals(List.of("--cdp-endpoint", "http://127.0.0.1:9222", "--output-dir", "/tmp/window"),
 				WindowServer.arguments("http://127.0.0.1:9222", Path.of("/tmp/window")));

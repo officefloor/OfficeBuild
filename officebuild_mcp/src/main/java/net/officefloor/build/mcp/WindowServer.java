@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 import io.modelcontextprotocol.json.McpJsonMapper;
@@ -73,6 +74,17 @@ public class WindowServer implements ComponentServer {
 	 * Time between those tries.
 	 */
 	static long pageWaitMillis = 200;
+
+	/**
+	 * Longest waited for the window to open while the application runs, as it
+	 * opens a moment after the application answers.
+	 */
+	static long openWaitMillis = 20_000;
+
+	/**
+	 * Indicates whether the application runs, so its window is opening.
+	 */
+	private volatile BooleanSupplier isRunning = () -> false;
 
 	private final ComponentServer playwright;
 
@@ -161,9 +173,49 @@ public class WindowServer implements ComponentServer {
 		return this.tools;
 	}
 
+	/**
+	 * Specifies how to tell whether the application runs, so a call waits for
+	 * its window to open.
+	 *
+	 * @param isRunning Indicates whether the application runs.
+	 * @return <code>this</code>.
+	 */
+	public WindowServer whileRunning(BooleanSupplier isRunning) {
+		this.isRunning = isRunning;
+		return this;
+	}
+
 	@Override
 	public McpSchema.CallToolResult call(String name, Map<String, Object> arguments, McpSyncServerExchange exchange,
 			Consumer<String> progress) {
+		McpSchema.CallToolResult result = this.callOnce(name, arguments, exchange, progress);
+		if (isNotOpen(result) && this.isRunning.getAsBoolean()) {
+			// Running, so its window opens a moment after it answers
+			progress.accept("Waiting for the application's window to open");
+			long until = System.nanoTime() + (openWaitMillis * 1_000_000);
+			while (isNotOpen(result) && (System.nanoTime() < until) && this.isRunning.getAsBoolean()) {
+				try {
+					Thread.sleep(Math.min(500, openWaitMillis));
+				} catch (InterruptedException ex) {
+					Thread.currentThread().interrupt();
+					break;
+				}
+				result = this.callOnce(name, arguments, exchange, progress);
+			}
+		}
+		return result;
+	}
+
+	private static boolean isNotOpen(McpSchema.CallToolResult result) {
+		return Boolean.TRUE.equals(result.isError()) && (result.structuredContent() instanceof Map<?, ?> details)
+				&& WINDOW_NOT_OPEN.equals(details.get("status"));
+	}
+
+	/**
+	 * Calls the tool once.
+	 */
+	private McpSchema.CallToolResult callOnce(String name, Map<String, Object> arguments,
+			McpSyncServerExchange exchange, Consumer<String> progress) {
 		if (!TOOLS.contains(name)) {
 			return failure(NOT_ALLOWED, "The window has no tool " + name);
 		}

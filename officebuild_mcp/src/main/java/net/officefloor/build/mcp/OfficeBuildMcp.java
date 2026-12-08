@@ -122,9 +122,11 @@ public class OfficeBuildMcp {
 		// The window where the person tries the application, which the AI sees and
 		// works, though it is no component to build
 		List<ComponentServer> passed = new ArrayList<>(components);
+		WindowServer windowServer = null;
 		if (window != null) {
 			try {
-				passed.add(WindowServer.start(window, json));
+				windowServer = WindowServer.start(window, json);
+				passed.add(windowServer);
 			} catch (Exception ex) {
 				problems.add("The window's MCP server could not be started, with " + WindowServer.COMMAND + ": "
 						+ ex.getMessage());
@@ -132,6 +134,10 @@ public class OfficeBuildMcp {
 		}
 		OfficeBuildTools tools = new OfficeBuildTools(folder, Maven.installed(), passwords, components, problems,
 				(other, otherProblems) -> startComponents(other, json, otherProblems)).recordRequests(requests).prototyping(prototyping);
+		if (windowServer != null) {
+			// Once run, its window opens on it, so the AI waits for it
+			windowServer.whileRunning(tools::isRunning);
+		}
 		Runtime.getRuntime().addShutdownHook(new Thread(() -> {
 			try {
 				tools.stop(); // the application running locally stops with this server
