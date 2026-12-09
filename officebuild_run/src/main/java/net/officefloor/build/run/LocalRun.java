@@ -509,6 +509,11 @@ public class LocalRun implements AutoCloseable {
 			public Optional<java.net.URI> getEndpoint() {
 				return Optional.of(emulator.getEndpoint());
 			}
+
+			@Override
+			public software.amazon.awssdk.auth.credentials.AwsCredentialsProvider getCredentials() {
+				return emulator.getCredentialsProvider();
+			}
 		};
 	}
 

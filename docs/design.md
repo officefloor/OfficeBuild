@@ -317,6 +317,16 @@ Given `since`, a commit, `check` measures how much of the change the tests run: 
 
 Not yet: only one function runs locally; storage's addresses for the browser, served through `LocalFunctionUrl`'s `/.local/s3/`; and asking AWS once live.
 
+### The code's repository
+
+Going live keeps the application's code in the person's own AWS account, in a CodeCommit repository named as the application. `Deployer.ensureRepository` makes it in a stack of its own, `<application>-repository`, apart from the application's stacks. `destroy` never touches that stack, and the repository has `DeletionPolicy` and `UpdateReplacePolicy` of `Retain`, so even deleting its stack keeps the code. Removing the application never removes its code.
+
+`officebuild:push` pushes a branch, `main` unless `officebuild.branch` says otherwise, making the repository first if need be. It answers one line, `OFFICEBUILD_PUSH` and its JSON: `pushed` with the `repository`, or `not_connected` when there is no AWS sign in, `rejected` when the repository has changes the branch has not, or `failed`, with its `message`.
+
+`CodePush` signs the push from Java as AWS's `git-remote-codecommit` does, so no AWS command line is needed. The user name is the access key, with the session token after a `%`. The password is the time, `Z`, then a Signature Version 4 signature of `GIT` on the repository's path, for `codecommit`. Git is given them by a credential helper reading its environment, so they are never on a command line, nor written down. AWS Emulator serves CodeCommit and its Git, so the tests make the repository through CloudFormation, push, are refused a push that would lose changes, and keep the repository once its stack is deleted. The emulator checks only the access key, so the signature is checked against one worked out apart, as botocore signs. A push to real CodeCommit proves it.
+
+`Project.setRegion` sets the application's `<region>`, as the person chooses at the first release, adding it after the application's name if not there.
+
 ### Open questions
 
 * Whether the goal to create an application from the template is also offered without a project, as `mvn net.officefloor.build:officebuild-maven-plugin:create`, for developers.

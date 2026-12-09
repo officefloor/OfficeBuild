@@ -37,6 +37,14 @@ public interface AwsAccess {
 	Optional<URI> getEndpoint();
 
 	/**
+	 * Obtains the credentials, to sign what no client sends, such as a push to
+	 * CodeCommit.
+	 *
+	 * @return Credentials.
+	 */
+	AwsCredentialsProvider getCredentials();
+
+	/**
 	 * Real AWS, with the given credentials.
 	 *
 	 * @param credentials {@link AwsCredentialsProvider}.
@@ -56,6 +64,11 @@ public interface AwsAccess {
 			@Override
 			public Optional<URI> getEndpoint() {
 				return Optional.empty();
+			}
+
+			@Override
+			public AwsCredentialsProvider getCredentials() {
+				return credentials;
 			}
 		};
 	}

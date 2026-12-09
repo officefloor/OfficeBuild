@@ -49,6 +49,20 @@ public class ProjectTest {
 	}
 
 	@Test
+	public void setsTheRegion(@TempDir Path folder) throws Exception {
+		backAndFront(folder);
+		assertEquals("eu-west-2", Project.find(folder).setRegion("eu-west-2").getRegion());
+		assertEquals("eu-west-2", Project.find(folder).getRegion(), "Written");
+		assertTrue(Files.readString(folder.resolve("app/pom.xml")).contains("<region>eu-west-2</region>"));
+		assertThrows(IllegalArgumentException.class, () -> Project.find(folder).setRegion("</region>"));
+
+		// Added when not there
+		pom(folder.resolve("pom.xml"), PLUGIN + "<configuration><application>solo</application></configuration>");
+		assertEquals("us-gov-west-1", Project.find(folder).setRegion("us-gov-west-1").getRegion());
+		assertEquals("us-gov-west-1", Project.find(folder).getRegion());
+	}
+
+	@Test
 	public void projectOfOneModule(@TempDir Path folder) throws Exception {
 		pom(folder.resolve("pom.xml"), PLUGIN + "<configuration><application>solo</application></configuration>");
 		Project project = Project.find(folder);

@@ -1,0 +1,194 @@
+package net.officefloor.build.deployer;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
+import software.amazon.awssdk.auth.credentials.AwsCredentials;
+import software.amazon.awssdk.auth.credentials.AwsSessionCredentials;
+import software.amazon.awssdk.regions.Region;
+
+/**
+ * <p>
+ * Pushes a branch to the application's CodeCommit repository with Git, signing
+ * in as AWS's <code>git-remote-codecommit</code> does, so no AWS command line
+ * is needed and nothing long lived is kept.
+ * <p>
+ * The user name is the access key, with the session token after a
+ * <code>%</code>. The password is the time, then <code>Z</code>, then a
+ * Signature Version 4 signature of <code>GIT</code> on the repository's path,
+ * for the service <code>codecommit</code>. They reach Git through its
+ * environment, never its command line, so they are not seen in the list of
+ * processes, and are never written down.
+ *
+ * @author Daniel Sagenschneider
+ */
+public class CodePush {
+
+	/**
+	 * Status of a push.
+	 */
+	public enum Status {
+
+		/**
+		 * Pushed, or already there.
+		 */
+		PUSHED,
+
+		/**
+		 * Refused, as the repository has changes not in the branch.
+		 */
+		REJECTED,
+
+		/**
+		 * Failed for another reason.
+		 */
+		FAILED
+	}
+
+	/**
+	 * Outcome of a push.
+	 *
+	 * @param status {@link Status}.
+	 * @param output What Git said, kept for the message to the person's AI.
+	 */
+	public record Result(Status status, String output) {
+	}
+
+	/**
+	 * Environment variable giving the user name to Git's credential helper.
+	 */
+	static final String USERNAME_VARIABLE = "OFFICEBUILD_GIT_USERNAME";
+
+	/**
+	 * Environment variable giving the password to Git's credential helper.
+	 */
+	static final String PASSWORD_VARIABLE = "OFFICEBUILD_GIT_PASSWORD";
+
+	/**
+	 * Git's credential helper, answering from the environment, so nothing is
+	 * kept.
+	 */
+	static final String CREDENTIAL_HELPER = "!f() { test \"$1\" = get && echo username=\"$" + USERNAME_VARIABLE
+			+ "\" && echo password=\"$" + PASSWORD_VARIABLE + "\"; }; f";
+
+	private static final DateTimeFormatter TIMESTAMP = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss")
+			.withZone(ZoneOffset.UTC);
+
+	/**
+	 * Obtains the user name for Git.
+	 *
+	 * @param credentials {@link AwsCredentials}.
+	 * @return User name.
+	 */
+	static String username(AwsCredentials credentials) {
+		String token = (credentials instanceof AwsSessionCredentials session) ? "%" + session.sessionToken() : "";
+		return credentials.accessKeyId() + token;
+	}
+
+	/**
+	 * Obtains the password for Git, signed for the moment given.
+	 *
+	 * @param repository  Address of the repository.
+	 * @param region      {@link Region} of the repository.
+	 * @param credentials {@link AwsCredentials}.
+	 * @param now         Time of signing.
+	 * @return Password.
+	 */
+	static String password(URI repository, Region region, AwsCredentials credentials, Instant now) {
+		try {
+			String timestamp = TIMESTAMP.format(now);
+			String date = timestamp.substring(0, 8);
+			String canonical = "GIT\n" + repository.getRawPath() + "\n\nhost:" + host(repository) + "\n\nhost\n";
+			String scope = date + "/" + region.id() + "/codecommit/aws4_request";
+			String toSign = "AWS4-HMAC-SHA256\n" + timestamp + "\n" + scope + "\n" + HexFormat.of().formatHex(
+					MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8)));
+			byte[] key = hmac(("AWS4" + credentials.secretAccessKey()).getBytes(StandardCharsets.UTF_8), date);
+			key = hmac(key, region.id());
+			key = hmac(key, "codecommit");
+			key = hmac(key, "aws4_request");
+			return timestamp + "Z" + HexFormat.of().formatHex(hmac(key, toSign));
+		} catch (GeneralSecurityException ex) {
+			throw new IllegalStateException("Unable to sign for CodeCommit", ex);
+		}
+	}
+
+	/**
+	 * Obtains the host signed, with its port only if not the usual one, as Git
+	 * sends it.
+	 */
+	private static String host(URI repository) {
+		return (repository.getPort() == -1) ? repository.getHost() : repository.getHost() + ":" + repository.getPort();
+	}
+
+	private static byte[] hmac(byte[] key, String value) throws GeneralSecurityException {
+		Mac mac = Mac.getInstance("HmacSHA256");
+		mac.init(new SecretKeySpec(key, "HmacSHA256"));
+		return mac.doFinal(value.getBytes(StandardCharsets.UTF_8));
+	}
+
+	/**
+	 * Pushes a branch.
+	 *
+	 * @param folder      Folder of the Git repository.
+	 * @param branch      Branch to push, to the same branch in the repository.
+	 * @param repository  Address of the repository.
+	 * @param region      {@link Region} of the repository.
+	 * @param credentials {@link AwsCredentials}.
+	 * @return {@link Result}.
+	 * @throws IOException If Git can not be run.
+	 */
+	public static Result push(Path folder, String branch, URI repository, Region region, AwsCredentials credentials)
+			throws IOException {
+		List<String> command = new ArrayList<>(List.of("git", "-c", "credential.helper=", "-c",
+				"credential.helper=" + CREDENTIAL_HELPER, "push", "--porcelain", repository.toString(),
+				"refs/heads/" + branch + ":refs/heads/" + branch));
+		ProcessBuilder builder = new ProcessBuilder(command).directory(folder.toFile()).redirectErrorStream(true);
+		Map<String, String> environment = builder.environment();
+		environment.put("GIT_TERMINAL_PROMPT", "0");
+		environment.put(USERNAME_VARIABLE, username(credentials));
+		environment.put(PASSWORD_VARIABLE, password(repository, region, credentials, Instant.now()));
+		Process process = builder.start();
+		process.getOutputStream().close();
+		ByteArrayOutputStream output = new ByteArrayOutputStream();
+		try (InputStream input = process.getInputStream()) {
+			input.transferTo(output);
+		}
+		int exit;
+		try {
+			exit = process.waitFor();
+		} catch (InterruptedException ex) {
+			process.destroy();
+			Thread.currentThread().interrupt();
+			throw new IOException("Interrupted pushing " + branch, ex);
+		}
+		String said = output.toString(StandardCharsets.UTF_8);
+		if (exit == 0) {
+			return new Result(Status.PUSHED, said);
+		}
+
+		// With --porcelain, a refused branch is a line starting with !
+		for (String line : said.split("\n")) {
+			if (line.startsWith("!\t") && line.contains("refs/heads/" + branch)) {
+				return new Result(Status.REJECTED, said);
+			}
+		}
+		return new Result(Status.FAILED, said);
+	}
+
+}

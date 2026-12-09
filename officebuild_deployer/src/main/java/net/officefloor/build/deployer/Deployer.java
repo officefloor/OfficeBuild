@@ -75,6 +75,8 @@ public class Deployer {
 	 */
 	static final String CODE_BUCKET_OUTPUT = "CodeBucketName";
 
+	static final String REPOSITORY_OUTPUT = "CloneUrlHttp";
+
 	private static final SecureRandom RANDOM = new SecureRandom();
 
 	/**
@@ -266,6 +268,67 @@ public class Deployer {
 	 */
 	public static String codeStackName(String application) {
 		return application + "-code";
+	}
+
+	/**
+	 * Obtains the name of the stack holding the application's CodeCommit
+	 * repository. It is apart from the application's stacks, and
+	 * {@link #destroy()} never touches it, so removing the application never
+	 * removes its code.
+	 *
+	 * @param application Name of the application.
+	 * @return Name of the stack.
+	 */
+	public static String repositoryStackName(String application) {
+		return application + "-repository";
+	}
+
+	/*
+	 * ============================ Repository ==============================
+	 */
+
+	/**
+	 * Ensures the application's CodeCommit repository exists, named as the
+	 * application, in a stack of its own. The repository is kept even if its
+	 * stack is deleted or would replace it, as it holds the only copy of the code
+	 * kept in the cloud.
+	 *
+	 * @return Address to push to over HTTPS.
+	 * @throws Exception If fails to make it.
+	 */
+	public URI ensureRepository() throws Exception {
+		Map<String, Object> repository = new LinkedHashMap<>();
+		repository.put("Type", "AWS::CodeCommit::Repository");
+		repository.put("DeletionPolicy", "Retain");
+		repository.put("UpdateReplacePolicy", "Retain");
+		repository.put("Properties", Map.of("RepositoryName", this.configuration.application, "RepositoryDescription",
+				"Code of " + this.configuration.application + ", kept by OfficeBuild"));
+		Map<String, Object> template = new LinkedHashMap<>();
+		template.put("AWSTemplateFormatVersion", "2010-09-09");
+		template.put("Description", "Code of " + this.configuration.application + ", kept by OfficeBuild");
+		template.put("Resources", Map.of("Repository", repository));
+		template.put("Outputs", Map.of(REPOSITORY_OUTPUT,
+				Map.of("Value", Map.of("Fn::GetAtt", List.of("Repository", "CloneUrlHttp")))));
+		String body = new tools.jackson.databind.ObjectMapper().writeValueAsString(template);
+		Map<String, String> outputs = this.deployStack(this.configuration.region,
+				repositoryStackName(this.configuration.application), body, Map.of(), null);
+		return URI.create(outputs.get(REPOSITORY_OUTPUT));
+	}
+
+	/**
+	 * Pushes a branch to the application's CodeCommit repository, making the
+	 * repository first if need be.
+	 *
+	 * @param folder Folder of the Git repository.
+	 * @param branch Branch to push.
+	 * @return {@link CodePush.Result}.
+	 * @throws Exception If fails to make the repository or run Git.
+	 */
+	public CodePush.Result push(Path folder, String branch) throws Exception {
+		URI repository = this.ensureRepository();
+		this.configuration.progress.accept("Pushing " + branch + " of " + this.configuration.application);
+		return CodePush.push(folder, branch, repository, this.configuration.region,
+				this.configuration.access.getCredentials().resolveCredentials());
 	}
 
 	/*

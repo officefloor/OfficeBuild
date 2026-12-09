@@ -140,6 +140,11 @@ public class DeployLocallyTest {
 			public Optional<URI> getEndpoint() {
 				return Optional.of(emulator.getEndpoint());
 			}
+
+			@Override
+			public software.amazon.awssdk.auth.credentials.AwsCredentialsProvider getCredentials() {
+				return emulator.getCredentialsProvider();
+			}
 		}).progress(progress::add).timing(Duration.ofMillis(100), Duration.ofMinutes(2)));
 	}
 

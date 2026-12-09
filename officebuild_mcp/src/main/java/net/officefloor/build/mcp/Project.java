@@ -73,6 +73,42 @@ public class Project {
 				+ " application's name, so nothing says what to deploy");
 	}
 
+	/**
+	 * Form of an AWS Region's name, such as <code>us-east-1</code>.
+	 */
+	private static final Pattern REGION_NAME = Pattern.compile("[a-z]{2}(-[a-z]+)+-[0-9]+");
+
+	/**
+	 * Sets the AWS Region the application is deployed to, its
+	 * <code>&lt;region&gt;</code>, as the person chooses at its first release.
+	 * Added after the application's name if not there.
+	 *
+	 * @param region Name of the Region, such as <code>ap-southeast-2</code>.
+	 * @return {@link Project} with the Region.
+	 * @throws IOException              If fails to write the project.
+	 * @throws IllegalArgumentException If not the name of a Region.
+	 */
+	public Project setRegion(String region) throws IOException {
+		if ((region == null) || !REGION_NAME.matcher(region).matches()) {
+			throw new IllegalArgumentException("Not an AWS Region: " + region);
+		}
+		Path pom = this.module.resolve("pom.xml");
+		String content = Files.readString(pom);
+		Matcher existing = REGION.matcher(content);
+		if (existing.find()) {
+			content = content.substring(0, existing.start(1)) + region + content.substring(existing.end(1));
+		} else {
+			Matcher application = APPLICATION.matcher(content);
+			if (!application.find()) {
+				throw new IllegalStateException("No application named in " + pom);
+			}
+			content = content.substring(0, application.end()) + "<region>" + region + "</region>"
+					+ content.substring(application.end());
+		}
+		Files.writeString(pom, content);
+		return new Project(this.folder, this.module, this.application, region);
+	}
+
 	private Project(Path folder, Path module, String application, String region) {
 		this.folder = folder;
 		this.module = module;

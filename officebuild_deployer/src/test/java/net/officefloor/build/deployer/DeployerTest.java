@@ -179,6 +179,11 @@ public class DeployerTest {
 			public Optional<URI> getEndpoint() {
 				return Optional.of(emulator.getEndpoint());
 			}
+
+			@Override
+			public software.amazon.awssdk.auth.credentials.AwsCredentialsProvider getCredentials() {
+				return emulator.getCredentialsProvider();
+			}
 		};
 	}
 
@@ -244,6 +249,9 @@ public class DeployerTest {
 			assertTrue(progress.contains("Code of app already uploaded"), progress.toString());
 			assertEquals("none", seen.get("answer"), "Already deployed, so not asked");
 
+			// The code's repository, apart from the application
+			deployer.ensureRepository();
+
 		} finally {
 			deployer.destroy();
 		}
@@ -257,6 +265,7 @@ public class DeployerTest {
 			for (String name : new String[] { "deployer-test", "deployer-test-edgefirst", "deployer-test-code" }) {
 				assertFalse(stacks.contains(name), name + " removed");
 			}
+			assertTrue(stacks.contains("deployer-test-repository"), "Code kept: " + stacks);
 		}
 		try (SsmClient ssm = emulator.client(SsmClient.builder())) {
 			for (String name : new String[] { "generated", "provided", "after" }) {
@@ -298,6 +307,65 @@ public class DeployerTest {
 		IllegalStateException notDeployed = assertThrows(IllegalStateException.class,
 				() -> new Deployer(configuration).run("deployer-test", Map.of("Mode", "again")));
 		assertTrue(notDeployed.getMessage().contains("not deployed"), notDeployed.getMessage());
+	}
+
+	@UsesAwsEmulatorTest
+	public void pushesToItsOwnRepository(@TempDir Path directory) throws Exception {
+		List<String> progress = new ArrayList<>();
+		Deployer deployer = new Deployer(new Deployer.Configuration(directory, "push-test", Region.US_EAST_1,
+				emulatorAccess()).progress(progress::add).timing(Duration.ofMillis(100), Duration.ofMinutes(2)));
+
+		// A project with its first change
+		Path project = directory.resolve("project");
+		Files.createDirectories(project);
+		git(project, "init", "-q", "-b", "main");
+		Files.writeString(project.resolve("README.md"), "Shop");
+		git(project, "add", "README.md");
+		git(project, "-c", "user.name=Person", "-c", "user.email=person@example.com", "commit", "-q", "-m", "First");
+
+		// Made, in its own stack, then pushed
+		CodePush.Result pushed = deployer.push(project, "main");
+		assertEquals(CodePush.Status.PUSHED, pushed.status(), pushed.output());
+		assertTrue(progress.contains("Creating push-test-repository"), progress.toString());
+		try (software.amazon.awssdk.services.codecommit.CodeCommitClient codeCommit = emulator
+				.client(software.amazon.awssdk.services.codecommit.CodeCommitClient.builder())) {
+			assertEquals(git(project, "rev-parse", "HEAD"), codeCommit
+					.getBranch((request) -> request.repositoryName("push-test").branchName("main")).branch()
+					.commitId());
+		}
+
+		// Signed with the session's keys, though AWS Emulator checks only the key, so
+		// the signature is checked by CodePushTest
+
+		// Again, unchanged
+		progress.clear();
+		assertEquals(CodePush.Status.PUSHED, deployer.push(project, "main").status());
+		assertTrue(progress.contains("push-test-repository is unchanged"), progress.toString());
+
+		// Refused when the repository has what the branch has not
+		git(project, "-c", "user.name=Person", "-c", "user.email=person@example.com", "commit", "-q", "--amend",
+				"-m", "Changed");
+		assertEquals(CodePush.Status.REJECTED, deployer.push(project, "main").status());
+
+		// Kept when its stack is removed
+		try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
+			cloudFormation.deleteStack((request) -> request.stackName("push-test-repository"));
+		}
+		Thread.sleep(2000);
+		try (software.amazon.awssdk.services.codecommit.CodeCommitClient codeCommit = emulator
+				.client(software.amazon.awssdk.services.codecommit.CodeCommitClient.builder())) {
+			assertEquals("push-test", codeCommit.getRepository((request) -> request.repositoryName("push-test"))
+					.repositoryMetadata().repositoryName());
+		}
+	}
+
+	private static String git(Path folder, String... arguments) throws Exception {
+		List<String> command = new ArrayList<>(List.of("git"));
+		command.addAll(List.of(arguments));
+		Process process = new ProcessBuilder(command).directory(folder.toFile()).redirectErrorStream(true).start();
+		String output = new String(process.getInputStream().readAllBytes()).trim();
+		assertEquals(0, process.waitFor(), output);
+		return output;
 	}
 
 	@Test

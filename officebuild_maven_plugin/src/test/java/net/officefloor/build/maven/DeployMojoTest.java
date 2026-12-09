@@ -1,5 +1,6 @@
 package net.officefloor.build.maven;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -114,7 +115,88 @@ public class DeployMojoTest {
 			public Optional<URI> getEndpoint() {
 				return Optional.of(emulator.getEndpoint());
 			}
+
+			@Override
+			public software.amazon.awssdk.auth.credentials.AwsCredentialsProvider getCredentials() {
+				return emulator.getCredentialsProvider();
+			}
 		};
+	}
+
+	@UsesAwsEmulatorTest
+	public void pushesAnsweringItsStatus(@TempDir Path base) throws Exception {
+		git(base, "init", "-q", "-b", "main");
+		Files.writeString(base.resolve("README.md"), "Shop");
+		git(base, "add", "README.md");
+		git(base, "-c", "user.name=Person", "-c", "user.email=person@example.com", "commit", "-q", "-m", "First");
+
+		List<String> infos = new ArrayList<>();
+		assertDoesNotThrow(() -> push(base, emulatorAccess(), infos).execute());
+		assertEquals("OFFICEBUILD_PUSH {\"status\":\"pushed\",\"repository\":\"push-goal-test-repository\"}",
+				answer(infos));
+
+		// Refused when the repository has what the branch has not
+		git(base, "-c", "user.name=Person", "-c", "user.email=person@example.com", "commit", "-q", "--amend", "-m",
+				"Changed");
+		infos.clear();
+		assertThrows(MojoFailureException.class, () -> push(base, emulatorAccess(), infos).execute());
+		assertTrue(answer(infos).startsWith("OFFICEBUILD_PUSH {\"status\":\"rejected\""), answer(infos));
+	}
+
+	@Test
+	public void pushNeedsAwsSignIn(@TempDir Path base) throws Exception {
+		AwsAccess notConnected = new AwsAccess() {
+
+			@Override
+			public <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C> B configure(B builder,
+					Region region) {
+				return builder;
+			}
+
+			@Override
+			public Optional<URI> getEndpoint() {
+				return Optional.empty();
+			}
+
+			@Override
+			public software.amazon.awssdk.auth.credentials.AwsCredentialsProvider getCredentials() {
+				return () -> {
+					throw software.amazon.awssdk.core.exception.SdkClientException.create("No session");
+				};
+			}
+		};
+		List<String> infos = new ArrayList<>();
+		assertThrows(MojoFailureException.class, () -> push(base, notConnected, infos).execute());
+		assertEquals("OFFICEBUILD_PUSH {\"status\":\"not_connected\",\"message\":\"Not signed in to AWS."
+				+ " Connect to AWS, then push again\"}", answer(infos));
+	}
+
+	private static PushMojo push(Path base, AwsAccess access, List<String> infos) {
+		PushMojo mojo = new PushMojo();
+		mojo.baseDirectory = base.toFile();
+		mojo.application = "push-goal-test";
+		mojo.region = "us-east-1";
+		mojo.branch = "main";
+		mojo.access = access;
+		mojo.setLog(new SystemStreamLog() {
+			@Override
+			public void info(CharSequence content) {
+				infos.add(content.toString());
+			}
+		});
+		return mojo;
+	}
+
+	private static String answer(List<String> infos) {
+		return infos.stream().filter((info) -> info.startsWith(PushMojo.ANSWER_LINE)).findFirst().orElseThrow();
+	}
+
+	private static void git(Path folder, String... arguments) throws Exception {
+		List<String> command = new ArrayList<>(List.of("git"));
+		command.addAll(List.of(arguments));
+		Process process = new ProcessBuilder(command).directory(folder.toFile()).redirectErrorStream(true).start();
+		String output = new String(process.getInputStream().readAllBytes());
+		assertEquals(0, process.waitFor(), output);
 	}
 
 	@Test
