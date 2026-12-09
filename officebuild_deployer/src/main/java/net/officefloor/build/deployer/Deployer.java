@@ -203,10 +203,26 @@ public class Deployer {
 
 		private final Map<String, Map<String, String>> outputs;
 
-		private Result(String address, Map<String, String> stackNames, Map<String, Map<String, String>> outputs) {
+		private final List<String> unanswered;
+
+		private Result(String address, Map<String, String> stackNames, Map<String, Map<String, String>> outputs,
+				List<String> unanswered) {
 			this.address = address;
 			this.stackNames = Collections.unmodifiableMap(stackNames);
 			this.outputs = Collections.unmodifiableMap(outputs);
+			this.unanswered = List.copyOf(unanswered);
+		}
+
+		/**
+		 * Obtains the names of what the work after deployment asked, but no answer
+		 * was given, so it was not done. Such as
+		 * <code>administrator.password</code>, when the application has sign in
+		 * and no administrator, so one is to be added.
+		 *
+		 * @return Names of what was not answered.
+		 */
+		public List<String> getUnanswered() {
+			return this.unanswered;
 		}
 
 		/**
@@ -238,6 +254,11 @@ public class Deployer {
 	}
 
 	private final Configuration configuration;
+
+	/**
+	 * Names of what was asked, but not answered.
+	 */
+	private final List<String> unanswered = new ArrayList<>();
 
 	/**
 	 * Instantiate.
@@ -433,7 +454,7 @@ public class Deployer {
 		this.configuration.progress.accept(
 				(address != null) ? "Deployed " + this.configuration.application + " at " + address
 						: "Deployed " + this.configuration.application);
-		return new Result(address, stackNames, outputs);
+		return new Result(address, stackNames, outputs, this.unanswered);
 	}
 
 	/**
@@ -758,6 +779,7 @@ public class Deployer {
 				String answer = this.configuration.answers.apply(ask).filter((value) -> !value.isEmpty())
 						.orElse(ask.getDefaultAnswer());
 				if (answer == null) {
+					this.unanswered.add(ask.getName());
 					continue;
 				}
 				String problem = ask.check(answer);

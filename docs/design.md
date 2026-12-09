@@ -325,6 +325,8 @@ Going live keeps the application's code in the person's own AWS account, in a Co
 
 `CodePush` signs the push from Java as AWS's `git-remote-codecommit` does, so no AWS command line is needed. The user name is the access key, with the session token after a `%`. The password is the time, `Z`, then a Signature Version 4 signature of `GIT` on the repository's path, for `codecommit`. Git is given them by a credential helper reading its environment, so they are never on a command line, nor written down. AWS Emulator serves CodeCommit and its Git, so the tests make the repository through CloudFormation, push, are refused a push that would lose changes, and keep the repository once its stack is deleted. The emulator checks only the access key, so the signature is checked against one worked out apart, as botocore signs. A push to real CodeCommit proves it.
 
+Deploying writes what the work after deployment asked but got no answer into `deployed.json`, as `Unanswered`, and `OfficeBuildTools.deploy` gives it back as `unanswered`. OfficeCloud's sign in asks for `administrator.password` only while the application has no administrator, so OfficeAssistant asks the person for one once live, and `OfficeBuildTools.addUser` adds them with the password the person typed, reaching Maven only through its environment.
+
 `Project.setRegion` sets the application's `<region>`, as the person chooses at the first release, adding it after the application's name if not there.
 
 ### Open questions

@@ -163,6 +163,8 @@ public class DeployMojo extends AbstractMojo {
 		deployed.put("Application", this.application);
 		deployed.put("Region", this.region);
 		result.getAddress().ifPresent((address) -> deployed.put("Address", address));
+		// What is still to do, such as adding the first administrator
+		deployed.put("Unanswered", result.getUnanswered());
 		try {
 			Files.writeString(output.resolve(DEPLOYED_FILE),
 					new tools.jackson.databind.ObjectMapper().writeValueAsString(deployed));

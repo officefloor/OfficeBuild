@@ -82,6 +82,12 @@ public class OfficeBuildTools {
 	static final String USAGE_ANSWER = "OFFICEBUILD_USAGE ";
 
 	/**
+	 * Start of the answer's line of <code>officebuild:push</code>, as
+	 * <code>PushMojo.ANSWER_LINE</code>.
+	 */
+	static final String PUSH_ANSWER = "OFFICEBUILD_PUSH ";
+
+	/**
 	 * Start of the answer's line of <code>officebuild:catalogue</code> and
 	 * <code>officebuild:add</code>, as
 	 * <code>AbstractCatalogueMojo.ANSWER_LINE</code>.
@@ -1269,8 +1275,98 @@ public class OfficeBuildTools {
 		if (address != null) {
 			details.put("address", address);
 		}
+		details.put("unanswered", unanswered(project));
 		return new Outcome(true, "Deployed " + project.getApplication()
 				+ ((address != null) ? ". It is at " + address : ""), details);
+	}
+
+	/**
+	 * Adds a user to the deployed application, or sets a new password for one,
+	 * with the password the person typed in a page of their own, such as
+	 * OfficeAssistant's. The password reaches Maven only through its
+	 * environment, never its command line, and is never written down.
+	 *
+	 * @param username        User name.
+	 * @param password        Password.
+	 * @param isAdministrator Whether an administrator.
+	 * @param profile         AWS profile to sign in with, or <code>null</code>.
+	 * @param progress        Receives what is being done.
+	 * @return {@link Outcome}.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome addUser(String username, String password, boolean isAdministrator, String profile,
+			Consumer<String> progress) throws Exception {
+		if ((username == null) || username.isBlank()) {
+			return new Outcome(false, "A user name is needed", Map.of(STATUS, "no_username"));
+		}
+		if ((password == null) || (password.length() < MINIMUM_PASSWORD_LENGTH)) {
+			return new Outcome(false, "Use at least " + MINIMUM_PASSWORD_LENGTH + " characters",
+					Map.of(STATUS, "weak_password"));
+		}
+		Project project = Project.find(this.folder);
+		Map<String, String> environment = new LinkedHashMap<>();
+		environment.put("OFFICECLOUD_USER_USERNAME", username);
+		environment.put("OFFICECLOUD_USER_PASSWORD", password);
+		environment.put("OFFICECLOUD_USER_ADMINISTRATOR", isAdministrator ? "yes" : "no");
+		List<String> arguments = new ArrayList<>(List.of("-B", "-pl", project.getModule(), PLUGIN + ":user"));
+		arguments.addAll(profile(profile));
+		Run run = this.run(project, arguments, environment, progress);
+		return run.isSuccess()
+				? new Outcome(true, "User " + username + " can now sign in"
+						+ (isAdministrator ? ", as an administrator" : ""), Map.of(STATUS, "added"))
+				: status(run.failure("Adding user " + username + " failed"), "failed");
+	}
+
+	/**
+	 * Obtains what deploying asked, but was not answered, so is still to do,
+	 * such as <code>administrator.password</code>.
+	 */
+	private static List<String> unanswered(Project project) {
+		try {
+			List<String> names = new ArrayList<>();
+			for (tools.jackson.databind.JsonNode name : mapper
+					.readTree(Files.readString(project.getDeployedFile("production"))).path("Unanswered")) {
+				names.add(name.asString());
+			}
+			return names;
+		} catch (Exception ex) {
+			return List.of();
+		}
+	}
+
+	/**
+	 * Pushes <code>main</code> to the application's CodeCommit repository,
+	 * making the repository first if need be.
+	 *
+	 * @param profile  AWS profile to sign in with, or <code>null</code> for
+	 *                 AWS's usual credentials.
+	 * @param progress Receives what is being done.
+	 * @return {@link Outcome}, with its <code>status</code>: <code>pushed</code>,
+	 *         <code>not_connected</code>, <code>rejected</code> or
+	 *         <code>failed</code>.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome push(String profile, Consumer<String> progress) throws Exception {
+		Project project = Project.find(this.folder);
+		List<String> arguments = new ArrayList<>(List.of("-B", "-pl", project.getModule(), PLUGIN + ":push"));
+		arguments.addAll(profile(profile));
+		Run run = this.run(project, arguments, Map.of(), progress);
+		Map<String, Object> answer = null;
+		for (String line : run.lines) {
+			int index = line.indexOf(PUSH_ANSWER);
+			if (index >= 0) {
+				@SuppressWarnings("unchecked")
+				Map<String, Object> read = mapper.readValue(line.substring(index + PUSH_ANSWER.length()), Map.class);
+				answer = read;
+			}
+		}
+		if (answer == null) {
+			return status(run.failure("Pushing " + project.getApplication() + " failed"), "failed");
+		}
+		Map<String, Object> details = new LinkedHashMap<>(answer);
+		return "pushed".equals(details.get(STATUS))
+				? new Outcome(true, "Pushed " + project.getApplication() + " to " + details.get("repository"), details)
+				: new Outcome(false, String.valueOf(details.get("message")), details);
 	}
 
 	/**

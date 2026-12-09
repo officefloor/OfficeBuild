@@ -193,6 +193,7 @@ public class DeployerTest {
 		Deployer deployer = new Deployer(configuration(directory, progress));
 		try {
 			Deployer.Result result = deployer.deploy();
+			assertTrue(result.getUnanswered().isEmpty(), "All answered");
 
 			// Stacks, the one before giving its output to the application's
 			assertEquals(Map.of("EdgeFirst", "deployer-test-edgefirst", "Main", "deployer-test"),
@@ -272,6 +273,16 @@ public class DeployerTest {
 				assertThrows(ParameterNotFoundException.class,
 						() -> ssm.getParameter((request) -> request.name(SECRETS_PATH + name)), name);
 			}
+		}
+	}
+
+	@UsesAwsEmulatorTest
+	public void saysWhatWasNotAnswered(@TempDir Path directory) throws Exception {
+		Deployer deployer = new Deployer(configuration(directory, new ArrayList<>()).answers((ask) -> Optional.empty()));
+		try {
+			assertEquals(List.of("test.password"), deployer.deploy().getUnanswered(), "So it is asked after");
+		} finally {
+			deployer.destroy();
 		}
 	}
 
