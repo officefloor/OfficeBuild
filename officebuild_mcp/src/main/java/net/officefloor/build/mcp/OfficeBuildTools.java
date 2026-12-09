@@ -263,6 +263,11 @@ public class OfficeBuildTools {
 	 */
 	private volatile boolean prototyping = false;
 
+	/**
+	 * Whether the tools reaching AWS are left out.
+	 */
+	private volatile boolean withoutAws = false;
+
 	private final Path folder;
 
 	private final Maven maven;
@@ -401,6 +406,29 @@ public class OfficeBuildTools {
 		this.testProgress = testProgress;
 		this.testsKind = kind;
 		return this;
+	}
+
+	/**
+	 * Leaves out the tools that reach AWS, <code>deploy</code>,
+	 * <code>destroy</code> and <code>add_user</code>, as when OfficeAssistant
+	 * serves the AI. OfficeAssistant then deploys itself, as the person
+	 * presses, with the person's AWS session, which the AI never uses.
+	 *
+	 * @param isWithoutAws Whether left out.
+	 * @return <code>this</code>.
+	 */
+	public OfficeBuildTools withoutAws(boolean isWithoutAws) {
+		this.withoutAws = isWithoutAws;
+		return this;
+	}
+
+	/**
+	 * Indicates whether the tools reaching AWS are left out.
+	 *
+	 * @return <code>true</code> if left out.
+	 */
+	public boolean isWithoutAws() {
+		return this.withoutAws;
 	}
 
 	/**

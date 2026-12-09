@@ -70,7 +70,9 @@ public class OfficeBuildMcp {
 	 *             to write how far the tests have got as they run, as
 	 *             {@link TestProgress}, <code>--prototyping</code> to
 	 *             serve prototyping, where tests never run and
-	 *             <code>check</code> is not offered, then the optional folder of
+	 *             <code>check</code> is not offered, <code>--without-aws</code>
+	 *             to leave out the tools that reach AWS, as OfficeAssistant
+	 *             deploys itself, then the optional folder of
 	 *             the application's project.
 	 * @throws Exception If fails to start.
 	 */
@@ -79,6 +81,7 @@ public class OfficeBuildMcp {
 		String window = null;
 		Path requests = null;
 		boolean prototyping = false;
+		boolean withoutAws = false;
 		Path tests = null;
 		Path givenFolder = null;
 		for (int i = 0; i < args.length; i++) {
@@ -99,6 +102,8 @@ public class OfficeBuildMcp {
 				window = argument.substring("--window=".length());
 			} else if ("--prototyping".equals(argument)) {
 				prototyping = true;
+			} else if ("--without-aws".equals(argument)) {
+				withoutAws = true;
 			} else if ("--requests".equals(argument)) {
 				if ((i + 1) >= args.length) {
 					throw new IllegalArgumentException("--requests needs the file to record the requests in");
@@ -143,7 +148,8 @@ public class OfficeBuildMcp {
 			}
 		}
 		OfficeBuildTools tools = new OfficeBuildTools(folder, Maven.installed(), passwords, components, problems,
-				(other, otherProblems) -> startComponents(other, json, otherProblems)).recordRequests(requests).prototyping(prototyping);
+				(other, otherProblems) -> startComponents(other, json, otherProblems)).recordRequests(requests).prototyping(prototyping)
+				.withoutAws(withoutAws);
 		if (tests != null) {
 			try {
 				tools.testProgress(new TestProgress(tests), TestProgress.CHANGE);
@@ -255,6 +261,9 @@ public class OfficeBuildMcp {
 	static List<SyncToolSpecification> specifications(OfficeBuildTools tools, List<ComponentServer> components,
 			McpJsonMapper json) {
 		List<SyncToolSpecification> specifications = new ArrayList<>(specifications(tools, json));
+		if (tools.isWithoutAws()) {
+			specifications.removeIf((specification) -> AWS_TOOLS.contains(specification.tool().name()));
+		}
 		if (!tools.isPrototyping()) {
 			specifications.add(check(tools, json));
 			specifications.add(request(tools, json));
@@ -264,6 +273,11 @@ public class OfficeBuildMcp {
 		}
 		return specifications;
 	}
+
+	/**
+	 * Tools that reach AWS, left out with <code>--without-aws</code>.
+	 */
+	static final List<String> AWS_TOOLS = List.of("deploy", "destroy", "add_user");
 
 	/**
 	 * Describes the <code>request</code> tool, offered only while releasing, to
@@ -453,7 +467,7 @@ public class OfficeBuildMcp {
 		return specifications;
 	}
 
-	private static McpJsonMapper jsonMapper() {
+	static McpJsonMapper jsonMapper() {
 		return new JacksonMcpJsonMapper(JsonMapper.builder().build());
 	}
 

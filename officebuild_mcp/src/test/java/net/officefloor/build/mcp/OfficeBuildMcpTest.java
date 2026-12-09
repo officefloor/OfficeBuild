@@ -83,6 +83,25 @@ public class OfficeBuildMcpTest {
 	}
 
 	@Test
+	public void withoutAwsLeavesOutDeploying(@TempDir Path folder) throws Exception {
+		ProjectTest.backAndFront(folder);
+		try (PasswordPage passwords = new PasswordPage()) {
+			OfficeBuildTools tools = new OfficeBuildTools(folder, (directory, arguments, environment, output) -> 0,
+					passwords);
+			List<String> all = OfficeBuildMcp.specifications(tools, List.of(), OfficeBuildMcp.jsonMapper())
+					.stream().map((specification) -> specification.tool().name()).toList();
+			assertTrue(all.containsAll(List.of("deploy", "destroy", "add_user")), "A developer deploys: " + all);
+
+			tools.withoutAws(true);
+			List<String> without = OfficeBuildMcp.specifications(tools, List.of(), OfficeBuildMcp.jsonMapper())
+					.stream().map((specification) -> specification.tool().name()).toList();
+			assertTrue(without.stream().noneMatch(OfficeBuildMcp.AWS_TOOLS::contains),
+					"OfficeAssistant deploys, never the AI: " + without);
+			assertTrue(without.containsAll(List.of("build", "run", "check")), "All else offered: " + without);
+		}
+	}
+
+	@Test
 	public void prototypingRunsNoTests(@TempDir Path folder) throws Exception {
 		ProjectTest.backAndFront(folder);
 		PipedOutputStream toServer = new PipedOutputStream();
