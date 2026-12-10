@@ -1131,10 +1131,11 @@ public class Deployer {
 				throw new IllegalStateException("Change set of " + name + " failed: " + reason);
 			}
 
-			// Make the changes
+			// Make the changes, telling as each part is made
+			Parts parts = new Parts(name, changeSet.changes().size(), changeSet.creationTime());
 			cloudFormation.executeChangeSet((request) -> request.stackName(name).changeSetName(changeSetName));
 			software.amazon.awssdk.services.cloudformation.model.Stack stack = this.awaitStack(cloudFormation, name,
-					true);
+					true, parts);
 			return outputs(stack);
 		}
 	}
@@ -1162,13 +1163,31 @@ public class Deployer {
 	 */
 	private software.amazon.awssdk.services.cloudformation.model.Stack awaitStack(CloudFormationClient cloudFormation,
 			String name, boolean isDeploying) throws InterruptedException {
+		return this.awaitStack(cloudFormation, name, isDeploying, null);
+	}
+
+	/**
+	 * Waits for a stack to finish changing, telling as each of its parts is made.
+	 *
+	 * @param isDeploying Whether deploying, so anything but complete is a
+	 *                    failure, with its reasons.
+	 * @param parts       {@link Parts} to tell, or <code>null</code>.
+	 */
+	private software.amazon.awssdk.services.cloudformation.model.Stack awaitStack(CloudFormationClient cloudFormation,
+			String name, boolean isDeploying, Parts parts) throws InterruptedException {
 		long end = System.currentTimeMillis() + this.configuration.stackTimeout.toMillis();
 		while (System.currentTimeMillis() < end) {
+			if (parts != null) {
+				parts.tell(cloudFormation);
+			}
 			software.amazon.awssdk.services.cloudformation.model.Stack stack = describe(cloudFormation, name);
 			String status = (stack == null) ? "DELETE_COMPLETE" : stack.stackStatusAsString();
 			if (!status.endsWith("_IN_PROGRESS")) {
 				if (isDeploying && !(status.equals("CREATE_COMPLETE") || status.equals("UPDATE_COMPLETE"))) {
 					throw new IllegalStateException("Stack " + name + " " + status + failures(cloudFormation, name));
+				}
+				if (parts != null) {
+					parts.tell(cloudFormation); // the parts made since last told
 				}
 				return stack;
 			}
@@ -1188,6 +1207,68 @@ public class Deployer {
 	/**
 	 * Obtains why a stack's resources failed, from its recent events.
 	 */
+	/**
+	 * <p>
+	 * Tells how many of a stack's parts are made, as
+	 * <code>Made 3 of 12 parts of &lt;stack&gt;</code>, each time it changes, so
+	 * a long wait, such as CloudFront's, is seen moving on.
+	 * <p>
+	 * A part is made once its event says it is complete since the change set was
+	 * made. Events are read only for telling, so any failure to read them stops
+	 * the telling, never the deploy.
+	 */
+	private final class Parts {
+
+		private final String stack;
+
+		private final int of;
+
+		private final java.time.Instant since;
+
+		private int told = -1;
+
+		private boolean isTelling;
+
+		private Parts(String stack, int of, java.time.Instant since) {
+			this.stack = stack;
+			this.of = of;
+			this.since = since;
+			this.isTelling = (of > 0) && (since != null);
+		}
+
+		private void tell(CloudFormationClient cloudFormation) {
+			if (!this.isTelling) {
+				return;
+			}
+			int done;
+			try {
+				java.util.Set<String> made = new java.util.HashSet<>();
+				events: for (var page : cloudFormation
+						.describeStackEventsPaginator((request) -> request.stackName(this.stack))) {
+					for (StackEvent event : page.stackEvents()) {
+						if ((event.timestamp() == null) || event.timestamp().isBefore(this.since)) {
+							break events; // newest first, so the rest are older
+						}
+						String status = String.valueOf(event.resourceStatusAsString());
+						if (!this.stack.equals(event.logicalResourceId()) && (status.equals("CREATE_COMPLETE")
+								|| status.equals("UPDATE_COMPLETE") || status.equals("DELETE_COMPLETE"))) {
+							made.add(event.logicalResourceId());
+						}
+					}
+				}
+				done = Math.min(made.size(), this.of);
+			} catch (software.amazon.awssdk.core.exception.SdkException ex) {
+				this.isTelling = false;
+				return;
+			}
+			if (done != this.told) {
+				this.told = done;
+				Deployer.this.configuration.progress
+						.accept("Made " + done + " of " + this.of + " parts of " + this.stack);
+			}
+		}
+	}
+
 	private static String failures(CloudFormationClient cloudFormation, String name) {
 		StringBuilder reasons = new StringBuilder();
 		try {

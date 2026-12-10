@@ -211,6 +211,17 @@ public class DeployerTest {
 			// Code uploaded, named by its content, and given to the stack
 			assertTrue(outputs.get("SeenCode").matches("code/app/[0-9a-f]{64}\\.zip"), outputs.get("SeenCode"));
 
+			// Each stack's parts told as they are made, ending with all of them
+			for (String stack : List.of("deployer-test-edgefirst", "deployer-test")) {
+				List<String> made = progress.stream().filter((line) -> line.endsWith(" parts of " + stack)).toList();
+				assertFalse(made.isEmpty(), "Parts of " + stack + " told: " + progress);
+				String last = made.get(made.size() - 1);
+				java.util.regex.Matcher counts = java.util.regex.Pattern.compile("Made (\\d+) of (\\d+) parts of .*")
+						.matcher(last);
+				assertTrue(counts.matches(), last);
+				assertEquals(counts.group(2), counts.group(1), "All made: " + last);
+			}
+
 			// Address given back once known
 			assertEquals(Optional.of(ADDRESS), result.getAddress());
 			assertEquals(ADDRESS, outputs.get("SeenOrigin"), "Stack updated with its address");
