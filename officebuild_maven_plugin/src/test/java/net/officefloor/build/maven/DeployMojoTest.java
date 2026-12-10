@@ -120,6 +120,12 @@ public class DeployMojoTest {
 			public software.amazon.awssdk.auth.credentials.AwsCredentialsProvider getCredentials() {
 				return emulator.getCredentialsProvider();
 			}
+
+			@Override
+			public java.util.Optional<java.nio.file.Path> getCertificate() {
+				return java.util.Optional.of(net.officefloor.cloud.awsemulator.AwsEmulator.getDirectory(emulator.getPort())
+						.resolve(net.officefloor.cloud.awsemulator.AwsEmulator.CA_FILE_NAME));
+			}
 		};
 	}
 
@@ -143,6 +149,21 @@ public class DeployMojoTest {
 		assertTrue(answer(infos).startsWith("OFFICEBUILD_PUSH {\"status\":\"rejected\""), answer(infos));
 	}
 
+	@UsesAwsEmulatorTest
+	public void reachesTheEmulatorOnItsPort(@TempDir Path base) throws Exception {
+		git(base, "init", "-q", "-b", "main");
+		Files.writeString(base.resolve("README.md"), "Shop");
+		git(base, "add", "README.md");
+		git(base, "-c", "user.name=Person", "-c", "user.email=person@example.com", "commit", "-q", "-m", "First");
+		List<String> infos = new ArrayList<>();
+		PushMojo mojo = push(base, null, infos);
+		mojo.application = "port-goal-test";
+		mojo.emulatorPort = emulator.getPort();
+		assertDoesNotThrow(() -> mojo.execute());
+		assertEquals("OFFICEBUILD_PUSH {\"status\":\"pushed\",\"repository\":\"port-goal-test-repository\"}",
+				answer(infos));
+	}
+
 	@Test
 	public void pushNeedsAwsSignIn(@TempDir Path base) throws Exception {
 		AwsAccess notConnected = new AwsAccess() {
@@ -163,6 +184,12 @@ public class DeployMojoTest {
 				return () -> {
 					throw software.amazon.awssdk.core.exception.SdkClientException.create("No session");
 				};
+			}
+
+			@Override
+			public java.util.Optional<java.nio.file.Path> getCertificate() {
+				return java.util.Optional.of(net.officefloor.cloud.awsemulator.AwsEmulator.getDirectory(emulator.getPort())
+						.resolve(net.officefloor.cloud.awsemulator.AwsEmulator.CA_FILE_NAME));
 			}
 		};
 		List<String> infos = new ArrayList<>();

@@ -150,13 +150,19 @@ public class CodePush {
 	 * @param repository  Address of the repository.
 	 * @param region      {@link Region} of the repository.
 	 * @param credentials {@link AwsCredentials}.
+	 * @param certificate Certificate to trust, such as AWS Emulator's, or
+	 *                    <code>null</code> for the system's.
 	 * @return {@link Result}.
 	 * @throws IOException If Git can not be run.
 	 */
-	public static Result push(Path folder, String branch, URI repository, Region region, AwsCredentials credentials)
-			throws IOException {
+	public static Result push(Path folder, String branch, URI repository, Region region, AwsCredentials credentials,
+			Path certificate) throws IOException {
 		List<String> command = new ArrayList<>(List.of("git", "-c", "credential.helper=", "-c",
-				"credential.helper=" + CREDENTIAL_HELPER, "push", "--porcelain", repository.toString(),
+				"credential.helper=" + CREDENTIAL_HELPER));
+		if (certificate != null) {
+			command.addAll(List.of("-c", "http.sslCAInfo=" + certificate.toAbsolutePath()));
+		}
+		command.addAll(List.of("push", "--porcelain", repository.toString(),
 				"refs/heads/" + branch + ":refs/heads/" + branch));
 		ProcessBuilder builder = new ProcessBuilder(command).directory(folder.toFile()).redirectErrorStream(true);
 		Map<String, String> environment = builder.environment();

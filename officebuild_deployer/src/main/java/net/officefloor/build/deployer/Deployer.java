@@ -13,9 +13,11 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.Optional;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -46,6 +48,7 @@ import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.cloudformation.model.StackResourceSummary;
 import software.amazon.awssdk.services.dsql.DsqlClient;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.CompletedPart;
 import software.amazon.awssdk.services.s3.model.NoSuchBucketException;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.ObjectIdentifier;
@@ -349,12 +352,19 @@ public class Deployer {
 		URI repository = this.ensureRepository();
 		this.configuration.progress.accept("Pushing " + branch + " of " + this.configuration.application);
 		return CodePush.push(folder, branch, repository, this.configuration.region,
-				this.configuration.access.getCredentials().resolveCredentials());
+				this.configuration.access.getCredentials().resolveCredentials(),
+				this.configuration.access.getCertificate().orElse(null));
 	}
 
 	/*
 	 * ============================ Deploy ==================================
 	 */
+
+	/**
+	 * Address given the application on AWS Emulator, which has no hosting to
+	 * give it one. Under <code>.invalid</code>, so it is never reached.
+	 */
+	static final String EMULATOR_ORIGIN = "https://application.emulator.invalid";
 
 	/**
 	 * Deploys the application.
@@ -363,6 +373,9 @@ public class Deployer {
 	 * @throws Exception If fails to deploy.
 	 */
 	public Result deploy() throws Exception {
+		if (this.isEmulator()) {
+			this.configuration.progress.accept("Deploying to AWS Emulator, without the hosting it does not have");
+		}
 		Manifest manifest = Manifest.read(this.configuration.deployment);
 		this.checkArtifacts(manifest);
 		this.checkProvidedSecrets(manifest);
@@ -389,12 +402,32 @@ public class Deployer {
 		Map<String, String> stackNames = new LinkedHashMap<>();
 		Map<String, Map<String, String>> outputs = new LinkedHashMap<>();
 		String address = null;
+		boolean isEmulator = this.isEmulator();
 		for (Manifest.Stack stack : manifest.stacks) {
 			String name = stackName(this.configuration.application, stack.key);
-			stackNames.put(stack.key, name);
 			Region region = this.region(stack);
+
+			// AWS Emulator has no hosting, such as CloudFront, so it is left out, as
+			// when run locally, and the application has no address
+			String templateBody = stack.templateBody;
+			Set<String> stackParameters = new LinkedHashSet<>(stack.parameters);
+			Set<String> used = null;
+			if (isEmulator) {
+				LocalStack local = new LocalStack(stack.key, stack.templateBody, stack.notRunLocally);
+				if (local.templateBody == null) {
+					this.configuration.progress.accept("Leaving out " + stack.key + ", as AWS Emulator has no hosting");
+					continue;
+				}
+				templateBody = local.templateBody;
+				stackParameters.retainAll(local.parameters);
+				used = local.parameters;
+			}
+			stackNames.put(stack.key, name);
 			Map<String, String> given = new LinkedHashMap<>();
 			for (Map<String, String> input : stack.inputs) {
+				if ((used != null) && !used.contains(input.get("Parameter"))) {
+					continue;
+				}
 				String value = outputs.getOrDefault(input.get("Stack"), Map.of()).get(input.get("Output"));
 				if (value == null) {
 					throw new IllegalStateException("Stack " + input.get("Stack") + " gave no output "
@@ -403,27 +436,32 @@ public class Deployer {
 				given.put(input.get("Parameter"), value);
 			}
 			Map<String, String> existingOutputs = this.existingOutputs(region, name);
-			for (String parameter : stack.parameters) {
-				if (parameters.containsKey(parameter)) {
+			for (String parameter : stackParameters) {
+				if (given.containsKey(parameter)) {
+					continue;
+				} else if (parameters.containsKey(parameter)) {
 					given.put(parameter, parameters.get(parameter));
 				} else if (FrontDoor.ORIGIN_PARAMETER.equals(parameter)
 						&& existingOutputs.containsKey(FrontDoor.ADDRESS_OUTPUT)) {
 					given.put(parameter, existingOutputs.get(FrontDoor.ADDRESS_OUTPUT));
+				} else if (isEmulator && FrontDoor.ORIGIN_PARAMETER.equals(parameter)
+						&& !stack.parameterDefaults.containsKey(parameter)) {
+					given.put(parameter, EMULATOR_ORIGIN);
 				} else if (!stack.parameterDefaults.containsKey(parameter)) {
 					throw new IllegalStateException(
 							"Nothing gives parameter " + parameter + " of stack " + stack.key);
 				}
 			}
-			Map<String, String> stackOutputs = this.deployStack(region, name, stack.templateBody, given, codeBucket);
+			Map<String, String> stackOutputs = this.deployStack(region, name, templateBody, given, codeBucket);
 
 			// The application's address, given back once CloudFront gives it
-			if (stack.parameters.contains(FrontDoor.ORIGIN_PARAMETER)
+			if (stackParameters.contains(FrontDoor.ORIGIN_PARAMETER)
 					&& stackOutputs.containsKey(FrontDoor.ADDRESS_OUTPUT)) {
 				address = stackOutputs.get(FrontDoor.ADDRESS_OUTPUT);
 				if (!address.equals(given.get(FrontDoor.ORIGIN_PARAMETER))) {
 					this.configuration.progress.accept("Giving the application its address " + address);
 					given.put(FrontDoor.ORIGIN_PARAMETER, address);
-					stackOutputs = this.deployStack(region, name, stack.templateBody, given, codeBucket);
+					stackOutputs = this.deployStack(region, name, templateBody, given, codeBucket);
 				}
 			}
 			outputs.put(stack.key, stackOutputs);
@@ -443,8 +481,14 @@ public class Deployer {
 			if (Upload.FILES.equals(upload.getType())) {
 				String output = (String) upload.getSettings().get(Upload.OUTPUT);
 				String bucket = outputs.values().stream().map((stackOutputs) -> stackOutputs.get(output))
-						.filter((value) -> value != null).findFirst().orElseThrow(() -> new IllegalStateException(
-								"No stack gave output " + output + " for the files of " + upload.getComponent()));
+						.filter((value) -> value != null).findFirst().orElse(null);
+				if ((bucket == null) && isEmulator) {
+					// Its bucket is hosting, left out on AWS Emulator
+					continue;
+				} else if (bucket == null) {
+					throw new IllegalStateException(
+							"No stack gave output " + output + " for the files of " + upload.getComponent());
+				}
 				@SuppressWarnings("unchecked")
 				List<String> exclude = (List<String>) upload.getSettings().getOrDefault(Upload.EXCLUDE, List.of());
 				this.uploadFiles(bucket, upload.getComponent(), exclude);
@@ -919,6 +963,51 @@ public class Deployer {
 	}
 
 	/**
+	 * Size of each part of a large upload. S3 takes up to 5 GB at once, though
+	 * AWS Emulator takes less, so code larger than this is uploaded in parts, as
+	 * S3 recommends for large objects.
+	 */
+	static final int UPLOAD_PART_SIZE = 8 * 1024 * 1024;
+
+	/**
+	 * Uploads code, in parts when large.
+	 *
+	 * @param s3      {@link S3Client}.
+	 * @param bucket  Bucket.
+	 * @param key     Key.
+	 * @param archive Archive of the code.
+	 * @throws IOException If fails to read the archive.
+	 */
+	static void upload(S3Client s3, String bucket, String key, Path archive) throws IOException {
+		long size = Files.size(archive);
+		if (size <= UPLOAD_PART_SIZE) {
+			s3.putObject((request) -> request.bucket(bucket).key(key).contentType("application/zip"),
+					RequestBody.fromFile(archive));
+			return;
+		}
+		String uploadId = s3.createMultipartUpload((request) -> request.bucket(bucket).key(key)
+				.contentType("application/zip")).uploadId();
+		try (java.io.InputStream input = Files.newInputStream(archive)) {
+			List<CompletedPart> parts = new ArrayList<>();
+			for (int number = 1;; number++) {
+				byte[] part = input.readNBytes(UPLOAD_PART_SIZE);
+				if (part.length == 0) {
+					break;
+				}
+				int partNumber = number;
+				String eTag = s3.uploadPart((request) -> request.bucket(bucket).key(key).uploadId(uploadId)
+						.partNumber(partNumber), RequestBody.fromBytes(part)).eTag();
+				parts.add(CompletedPart.builder().partNumber(partNumber).eTag(eTag).build());
+			}
+			s3.completeMultipartUpload((request) -> request.bucket(bucket).key(key).uploadId(uploadId)
+					.multipartUpload((upload) -> upload.parts(parts)));
+		} catch (IOException | RuntimeException ex) {
+			s3.abortMultipartUpload((request) -> request.bucket(bucket).key(key).uploadId(uploadId));
+			throw ex;
+		}
+	}
+
+	/**
 	 * Uploads a component's code archive, named by its content, so a change of
 	 * code changes the stack.
 	 *
@@ -934,15 +1023,13 @@ public class Deployer {
 				this.configuration.progress.accept("Code of " + component + " already uploaded");
 			} catch (NoSuchKeyException ex) {
 				this.configuration.progress.accept("Uploading code of " + component);
-				s3.putObject((request) -> request.bucket(bucket).key(key).contentType("application/zip"),
-						RequestBody.fromFile(archive));
+				upload(s3, bucket, key, archive);
 			} catch (software.amazon.awssdk.services.s3.model.S3Exception ex) {
 				if (ex.statusCode() != 404) {
 					throw ex;
 				}
 				this.configuration.progress.accept("Uploading code of " + component);
-				s3.putObject((request) -> request.bucket(bucket).key(key).contentType("application/zip"),
-						RequestBody.fromFile(archive));
+				upload(s3, bucket, key, archive);
 			}
 		}
 		return key;

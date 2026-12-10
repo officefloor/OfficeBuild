@@ -1,5 +1,6 @@
 package net.officefloor.build.deployer;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -184,6 +185,12 @@ public class DeployerTest {
 			public software.amazon.awssdk.auth.credentials.AwsCredentialsProvider getCredentials() {
 				return emulator.getCredentialsProvider();
 			}
+
+			@Override
+			public java.util.Optional<java.nio.file.Path> getCertificate() {
+				return java.util.Optional.of(net.officefloor.cloud.awsemulator.AwsEmulator.getDirectory(emulator.getPort())
+						.resolve(net.officefloor.cloud.awsemulator.AwsEmulator.CA_FILE_NAME));
+			}
 		};
 	}
 
@@ -318,6 +325,20 @@ public class DeployerTest {
 		IllegalStateException notDeployed = assertThrows(IllegalStateException.class,
 				() -> new Deployer(configuration).run("deployer-test", Map.of("Mode", "again")));
 		assertTrue(notDeployed.getMessage().contains("not deployed"), notDeployed.getMessage());
+	}
+
+	@UsesAwsEmulatorTest
+	public void uploadsLargeCodeInParts(@TempDir Path directory) throws Exception {
+		// Larger than AWS Emulator takes at once, in parts of differing sizes
+		byte[] code = new byte[(Deployer.UPLOAD_PART_SIZE * 2) + 1234];
+		new java.util.Random(42).nextBytes(code);
+		Path archive = Files.write(directory.resolve("code.zip"), code);
+		try (S3Client s3 = emulator.client(S3Client.builder().forcePathStyle(true))) {
+			s3.createBucket((request) -> request.bucket("large-code"));
+			Deployer.upload(s3, "large-code", "code/app.zip", archive);
+			assertArrayEquals(code, s3.getObjectAsBytes((request) -> request.bucket("large-code").key("code/app.zip"))
+					.asByteArray());
+		}
 	}
 
 	@UsesAwsEmulatorTest

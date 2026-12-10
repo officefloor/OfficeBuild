@@ -340,17 +340,18 @@ public class OfficeBuildToolsTest {
 	public void addsTheAdministratorWithThePasswordGiven() throws Exception {
 		RecordedMaven maven = new RecordedMaven().answer(0, "[INFO] Created user owner, an administrator");
 		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
-		OfficeBuildTools.Outcome outcome = tools.addUser("owner", "a-long-password", true, null, this.progress::add);
+		OfficeBuildTools.Outcome outcome = tools.addUser("owner", "a-long-password", true, null, Map.of("officebuild.emulatorPort", "9397"), this.progress::add);
 		assertTrue(outcome.isSuccess(), outcome.getMessage());
-		assertEquals(List.of("-B", "-pl", "app", OfficeBuildTools.PLUGIN + ":user"), maven.arguments.get(0));
+		assertEquals(List.of("-B", "-pl", "app", OfficeBuildTools.PLUGIN + ":user", "-Dofficebuild.emulatorPort=9397"),
+				maven.arguments.get(0));
 		assertEquals("a-long-password", maven.environments.get(0).get("OFFICECLOUD_USER_PASSWORD"));
 		assertEquals("yes", maven.environments.get(0).get("OFFICECLOUD_USER_ADMINISTRATOR"));
 		assertFalse(String.join(" ", maven.arguments.get(0)).contains("a-long-password"), "Never on the command line");
 
 		// Checked first
-		assertEquals("weak_password", tools.addUser("owner", "short", true, null, this.progress::add).getDetails()
+		assertEquals("weak_password", tools.addUser("owner", "short", true, null, Map.of(), this.progress::add).getDetails()
 				.get("status"));
-		assertEquals("no_username", tools.addUser(" ", "a-long-password", true, null, this.progress::add)
+		assertEquals("no_username", tools.addUser(" ", "a-long-password", true, null, Map.of(), this.progress::add)
 				.getDetails().get("status"));
 		assertEquals(1, maven.arguments.size(), "Neither run");
 	}
@@ -359,7 +360,7 @@ public class OfficeBuildToolsTest {
 	public void pushAnswered() throws Exception {
 		RecordedMaven maven = new RecordedMaven()
 				.answer(0, "[INFO] OFFICEBUILD_PUSH {\"status\":\"pushed\",\"repository\":\"shop-repository\"}");
-		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords).push(null,
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords).push(null, Map.of(),
 				this.progress::add);
 		assertTrue(outcome.isSuccess(), outcome.getMessage());
 		assertEquals("pushed", outcome.getDetails().get("status"));
@@ -370,14 +371,14 @@ public class OfficeBuildToolsTest {
 	public void pushNotConnected() throws Exception {
 		RecordedMaven maven = new RecordedMaven().answer(1, "[INFO] OFFICEBUILD_PUSH {\"status\":\"not_connected\","
 				+ "\"message\":\"Not signed in to AWS. Connect to AWS, then push again\"}");
-		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords).push(null,
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords).push(null, Map.of(),
 				this.progress::add);
 		assertFalse(outcome.isSuccess());
 		assertEquals("not_connected", outcome.getDetails().get("status"));
 
 		// No answer, as Maven failed before it
 		outcome = new OfficeBuildTools(this.folder, new RecordedMaven().answer(1, "[ERROR] No plugin"), this.passwords)
-				.push(null, this.progress::add);
+				.push(null, Map.of(), this.progress::add);
 		assertEquals("failed", outcome.getDetails().get("status"));
 	}
 

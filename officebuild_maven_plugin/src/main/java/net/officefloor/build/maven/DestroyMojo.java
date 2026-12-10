@@ -55,6 +55,13 @@ public class DestroyMojo extends AbstractMojo {
 	String profile;
 
 	/**
+	 * Port of AWS Emulator to use in place of AWS, started if not running, such
+	 * as to try going live end to end. AWS when not given.
+	 */
+	@Parameter(property = "officebuild.emulatorPort")
+	Integer emulatorPort;
+
+	/**
 	 * Directory of the project.
 	 */
 	@Parameter(defaultValue = "${project.basedir}", readonly = true)
@@ -73,7 +80,7 @@ public class DestroyMojo extends AbstractMojo {
 				: Assembly.defaultDirectory(base, this.environment);
 		try {
 			Deployer.Configuration configuration = new Deployer.Configuration(deployment, this.application,
-					Region.of(this.region), (this.access != null) ? this.access : AwsAccess.aws(this.profile))
+					Region.of(this.region), (this.access != null) ? this.access : Access.of(this.emulatorPort, this.profile, getLog()::info))
 					.progress(getLog()::info);
 			new Deployer(configuration).destroy();
 		} catch (IllegalStateException | IllegalArgumentException ex) {

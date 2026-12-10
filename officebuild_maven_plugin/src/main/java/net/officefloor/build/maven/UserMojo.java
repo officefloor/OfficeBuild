@@ -83,6 +83,13 @@ public class UserMojo extends AbstractMojo {
 	String profile;
 
 	/**
+	 * Port of AWS Emulator to use in place of AWS, started if not running, such
+	 * as to try going live end to end. AWS when not given.
+	 */
+	@Parameter(property = "officebuild.emulatorPort")
+	Integer emulatorPort;
+
+	/**
 	 * Directory of the project.
 	 */
 	@Parameter(defaultValue = "${project.basedir}", readonly = true)
@@ -124,7 +131,7 @@ public class UserMojo extends AbstractMojo {
 		try (URLClassLoader modules = DeployMojo.applicationClassLoader(this.classpathElements)) {
 			thread.setContextClassLoader(modules);
 			Deployer.Configuration configuration = new Deployer.Configuration(deployment, this.application,
-					Region.of(this.region), (this.access != null) ? this.access : AwsAccess.aws(this.profile))
+					Region.of(this.region), (this.access != null) ? this.access : Access.of(this.emulatorPort, this.profile, getLog()::info))
 					.answers(new Answers(this.environmentVariables, this.interactive, getLog()))
 					.progress(getLog()::info);
 			new Deployer(configuration).run(USERS_WORK, ADD_USER);

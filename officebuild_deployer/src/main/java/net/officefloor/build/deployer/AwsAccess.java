@@ -1,6 +1,7 @@
 package net.officefloor.build.deployer;
 
 import java.net.URI;
+import java.nio.file.Path;
 import java.util.Optional;
 
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
@@ -43,6 +44,16 @@ public interface AwsAccess {
 	 * @return Credentials.
 	 */
 	AwsCredentialsProvider getCredentials();
+
+	/**
+	 * Obtains the certificate to trust beyond the system's, such as AWS
+	 * Emulator's, for what no client sends, such as a push to CodeCommit.
+	 *
+	 * @return Certificate file, or empty for only the system's.
+	 */
+	default Optional<Path> getCertificate() {
+		return Optional.empty();
+	}
 
 	/**
 	 * Real AWS, with the given credentials.

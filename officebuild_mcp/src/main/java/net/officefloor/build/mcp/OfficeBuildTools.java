@@ -1290,12 +1290,14 @@ public class OfficeBuildTools {
 	 * @param password        Password.
 	 * @param isAdministrator Whether an administrator.
 	 * @param profile         AWS profile to sign in with, or <code>null</code>.
+	 * @param properties      Build properties, such as
+	 *                        <code>officebuild.emulatorPort</code>.
 	 * @param progress        Receives what is being done.
 	 * @return {@link Outcome}.
 	 * @throws Exception If fails to run Maven.
 	 */
 	public Outcome addUser(String username, String password, boolean isAdministrator, String profile,
-			Consumer<String> progress) throws Exception {
+			Map<String, String> properties, Consumer<String> progress) throws Exception {
 		if ((username == null) || username.isBlank()) {
 			return new Outcome(false, "A user name is needed", Map.of(STATUS, "no_username"));
 		}
@@ -1310,6 +1312,7 @@ public class OfficeBuildTools {
 		environment.put("OFFICECLOUD_USER_ADMINISTRATOR", isAdministrator ? "yes" : "no");
 		List<String> arguments = new ArrayList<>(List.of("-B", "-pl", project.getModule(), PLUGIN + ":user"));
 		arguments.addAll(profile(profile));
+		arguments.addAll(properties(properties));
 		Run run = this.run(project, arguments, environment, progress);
 		return run.isSuccess()
 				? new Outcome(true, "User " + username + " can now sign in"
@@ -1338,18 +1341,22 @@ public class OfficeBuildTools {
 	 * Pushes <code>main</code> to the application's CodeCommit repository,
 	 * making the repository first if need be.
 	 *
-	 * @param profile  AWS profile to sign in with, or <code>null</code> for
-	 *                 AWS's usual credentials.
-	 * @param progress Receives what is being done.
+	 * @param profile    AWS profile to sign in with, or <code>null</code> for
+	 *                   AWS's usual credentials.
+	 * @param properties Build properties, such as
+	 *                   <code>officebuild.emulatorPort</code>.
+	 * @param progress   Receives what is being done.
 	 * @return {@link Outcome}, with its <code>status</code>: <code>pushed</code>,
 	 *         <code>not_connected</code>, <code>rejected</code> or
 	 *         <code>failed</code>.
 	 * @throws Exception If fails to run Maven.
 	 */
-	public Outcome push(String profile, Consumer<String> progress) throws Exception {
+	public Outcome push(String profile, Map<String, String> properties, Consumer<String> progress)
+			throws Exception {
 		Project project = Project.find(this.folder);
 		List<String> arguments = new ArrayList<>(List.of("-B", "-pl", project.getModule(), PLUGIN + ":push"));
 		arguments.addAll(profile(profile));
+		arguments.addAll(properties(properties));
 		Run run = this.run(project, arguments, Map.of(), progress);
 		Map<String, Object> answer = null;
 		for (String line : run.lines) {

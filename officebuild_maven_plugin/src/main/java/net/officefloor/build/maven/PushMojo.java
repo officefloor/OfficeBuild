@@ -59,6 +59,13 @@ public class PushMojo extends AbstractMojo {
 	String profile;
 
 	/**
+	 * Port of AWS Emulator to use in place of AWS, started if not running, such
+	 * as to try going live end to end. AWS when not given.
+	 */
+	@Parameter(property = "officebuild.emulatorPort")
+	Integer emulatorPort;
+
+	/**
 	 * Branch pushed.
 	 */
 	@Parameter(property = "officebuild.branch", defaultValue = "main")
@@ -80,7 +87,7 @@ public class PushMojo extends AbstractMojo {
 	@Override
 	public void execute() throws MojoExecutionException, MojoFailureException {
 		Deployer deployer;
-		AwsAccess access = (this.access != null) ? this.access : AwsAccess.aws(this.profile);
+		AwsAccess access = (this.access != null) ? this.access : Access.of(this.emulatorPort, this.profile, getLog()::info);
 		try {
 			deployer = new Deployer(new Deployer.Configuration(this.baseDirectory.toPath(), this.application,
 					Region.of(this.region), access).progress(getLog()::info));
