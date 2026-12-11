@@ -49,6 +49,18 @@ public class OperationsTest {
 	}
 
 	@Test
+	public void imagesOfVersion() {
+		assertEquals(Operations.IMAGE_REPOSITORY, Operations.imageRepository(null, "1.0.0", () -> {
+			throw new AssertionError("Account not needed for a published version");
+		}, "us-east-1"));
+		assertEquals("123456789012.dkr.ecr.ap-southeast-2.amazonaws.com/officebuild",
+				Operations.imageRepository(" ", "1.0.0-SNAPSHOT", () -> "123456789012", "ap-southeast-2"),
+				"Not published, so from the account's own ECR");
+		assertEquals(IMAGES, Operations.imageRepository(IMAGES, "1.0.0-SNAPSHOT", () -> "123456789012", "us-east-1"),
+				"Given");
+	}
+
+	@Test
 	public void templateVersionMatches() {
 		assertTrue(Operations.template().contains("  Version:\n    Description: Version of the operations stack, "
 				+ "raised by OfficeBuild as it changes\n    Value: \"" + Operations.VERSION + "\"\n"),

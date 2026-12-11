@@ -61,6 +61,7 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CompletedPart;
 import software.amazon.awssdk.services.s3.model.NoSuchBucketException;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
+import software.amazon.awssdk.services.sts.StsClient;
 import software.amazon.awssdk.services.s3.model.ObjectIdentifier;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.ParameterNotFoundException;
@@ -445,7 +446,8 @@ public class Deployer {
 	 * @param officebuildVersion Version of OfficeBuild the application names, so
 	 *                           the deploy project starts on its image.
 	 * @param imageRepository    Repository of the build images, or
-	 *                           <code>null</code> for {@link Operations#IMAGE_REPOSITORY}.
+	 *                           <code>null</code> as
+	 *                           {@link Operations#imageRepository(String, String, java.util.function.Supplier, String)}.
 	 * @return Outputs of the operations stack.
 	 * @throws Exception If fails to make or upgrade it.
 	 */
@@ -459,8 +461,11 @@ public class Deployer {
 		} else if (status == Operations.Status.newer) {
 			throw new IllegalStateException(name + " was made by a newer OfficeBuild, so is left as it is");
 		}
-		String images = ((imageRepository == null) || imageRepository.isBlank()) ? Operations.IMAGE_REPOSITORY
-				: imageRepository;
+		String images = Operations.imageRepository(imageRepository, officebuildVersion, () -> {
+			try (StsClient sts = this.client(StsClient.builder(), this.configuration.region)) {
+				return sts.getCallerIdentity().account();
+			}
+		}, this.configuration.region.id());
 
 		// An upgrade keeps the image Check version last set
 		String deployImage = images + ":" + officebuildVersion;

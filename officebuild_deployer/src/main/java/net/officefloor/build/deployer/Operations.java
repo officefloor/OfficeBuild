@@ -3,6 +3,7 @@ package net.officefloor.build.deployer;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.function.Supplier;
 
 /**
  * The stack that runs an application, <code>&lt;application&gt;-operations</code>:
@@ -24,6 +25,33 @@ public class Operations {
 	 * Repository of the build images, tagged with the platform's version.
 	 */
 	public static final String IMAGE_REPOSITORY = "public.ecr.aws/officefloor/officebuild";
+
+	/**
+	 * Name of the repository in the account's own ECR holding the build image
+	 * of a version not yet published, pushed there by
+	 * <code>build-image/push.sh</code>.
+	 */
+	public static final String ACCOUNT_IMAGE_REPOSITORY = "officebuild";
+
+	/**
+	 * Obtains the repository of the build images. ECR Public holds only the
+	 * published versions, so a SNAPSHOT is taken from the account's own ECR.
+	 *
+	 * @param given              Repository given, or <code>null</code>.
+	 * @param officebuildVersion Version of OfficeBuild the application names.
+	 * @param account            Obtains the account's ID.
+	 * @param region             Region of the account's ECR.
+	 * @return Repository of the build images.
+	 */
+	public static String imageRepository(String given, String officebuildVersion, Supplier<String> account,
+			String region) {
+		if ((given != null) && !given.isBlank()) {
+			return given;
+		} else if ((officebuildVersion != null) && officebuildVersion.endsWith("-SNAPSHOT")) {
+			return account.get() + ".dkr.ecr." + region + ".amazonaws.com/" + ACCOUNT_IMAGE_REPOSITORY;
+		}
+		return IMAGE_REPOSITORY;
+	}
 
 	static final String VERSION_OUTPUT = "Version";
 
