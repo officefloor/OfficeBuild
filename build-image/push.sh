@@ -56,7 +56,17 @@ fi
 
 aws ecr get-login-password --region "$REGION" | "$ENGINE" login --username AWS --password-stdin "$REGISTRY"
 "$ENGINE" tag "$IMAGE" "$TARGET"
-"$ENGINE" push "$TARGET"
+# A push resumes, keeping the layers already pushed, so a dropped connection is tried again
+for TRY in 1 2 3 4 5; do
+	if "$ENGINE" push "$TARGET"; then
+		break
+	elif [[ "$TRY" == 5 ]]; then
+		echo "Could not push $TARGET. Check this computer's connection, then run this again." >&2
+		exit 1
+	fi
+	echo "Push failed, trying again in 10 seconds"
+	sleep 10
+done
 "$ENGINE" logout "$REGISTRY" > /dev/null
 
 echo

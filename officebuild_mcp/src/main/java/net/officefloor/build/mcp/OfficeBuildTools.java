@@ -103,6 +103,11 @@ public class OfficeBuildTools {
 	static final String DEPLOYED_ANSWER = "OFFICEBUILD_DEPLOYED ";
 
 	/**
+	 * Start of the line answering the read only role.
+	 */
+	static final String INVESTIGATE_ANSWER = "OFFICEBUILD_INVESTIGATE ";
+
+	/**
 	 * Start of the answer's line of <code>officebuild:catalogue</code> and
 	 * <code>officebuild:add</code>, as
 	 * <code>AbstractCatalogueMojo.ANSWER_LINE</code>.
@@ -1477,6 +1482,23 @@ public class OfficeBuildTools {
 		Map<String, Object> details = new LinkedHashMap<>(answer);
 		return isSuccess.test(details) ? new Outcome(true, done + project.getApplication(), details)
 				: new Outcome(false, String.valueOf(details.get("message")), details);
+	}
+
+	/**
+	 * Makes the read only role the AI looks at the account with, or brings it up
+	 * to date, as <code>officebuild:investigate</code> answers.
+	 *
+	 * @param profile    AWS profile to sign in with, or <code>null</code>.
+	 * @param properties Build properties.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with the answer in its details.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome investigate(String profile, Map<String, String> properties, Consumer<String> progress)
+			throws Exception {
+		return this.answered("investigate", INVESTIGATE_ANSWER, profile, properties, progress,
+				(answer) -> "ready".equals(answer.get(STATUS)), "Ready to look into the account of ",
+				"Making the read only role of ");
 	}
 
 	/**

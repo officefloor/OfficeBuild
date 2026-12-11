@@ -250,6 +250,37 @@ public class DeployMojoTest {
 	}
 
 	@UsesAwsEmulatorTest
+	public void investigateAnswersTheRole(@TempDir Path base) throws Exception {
+		List<String> infos = new ArrayList<>();
+		InvestigateMojo mojo = new InvestigateMojo();
+		mojo.baseDirectory = base.toFile();
+		mojo.application = "investigate-goal-test";
+		mojo.region = "us-east-1";
+		mojo.access = emulatorAccess();
+		mojo.setLog(new SystemStreamLog() {
+			@Override
+			public void info(CharSequence content) {
+				infos.add(content.toString());
+			}
+		});
+		try {
+			assertDoesNotThrow(() -> mojo.execute());
+			String answer = infos.stream().filter((info) -> info.startsWith(InvestigateMojo.ANSWER_LINE))
+					.reduce((first, last) -> last).orElseThrow();
+			assertEquals("OFFICEBUILD_INVESTIGATE {\"status\":\"ready\",\"role\":\"arn:aws:iam::000000000000:role/"
+					+ "officebuild-investigate\"}", answer);
+		} finally {
+			try (software.amazon.awssdk.services.iam.IamClient iam = emulator
+					.client(software.amazon.awssdk.services.iam.IamClient.builder())) {
+				iam.detachRolePolicy((request) -> request.roleName("officebuild-investigate")
+						.policyArn("arn:aws:iam::aws:policy/ReadOnlyAccess"));
+				iam.deleteRolePolicy((request) -> request.roleName("officebuild-investigate").policyName("no-data"));
+				iam.deleteRole((request) -> request.roleName("officebuild-investigate"));
+			}
+		}
+	}
+
+	@UsesAwsEmulatorTest
 	public void reachesTheEmulatorOnItsPort(@TempDir Path base) throws Exception {
 		git(base, "init", "-q", "-b", "main");
 		Files.writeString(base.resolve("README.md"), "Shop");

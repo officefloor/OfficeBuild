@@ -150,7 +150,78 @@ public class OperationsTest {
 		try (CodeCommitClient codeCommit = emulator.client(CodeCommitClient.builder())) {
 			assertEquals(APPLICATION, codeCommit.getRepository((request) -> request.repositoryName(APPLICATION))
 					.repositoryMetadata().repositoryName());
-			codeCommit.deleteRepository((request) -> request.repositoryName(APPLICATION));
+		}
+
+		// Made again, it uses the repository kept, with the code in it
+		try {
+			Map<String, String> again = deployer.ensureOperations("1.0.0", IMAGES);
+			assertEquals(Operations.Status.current, deployer.operationsStatus());
+			assertTrue(again.get(Operations.REPOSITORY_OUTPUT).endsWith("/" + APPLICATION), again.toString());
+			try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
+				assertTrue(cloudFormation
+						.describeStackResources((request) -> request.stackName(Operations.stackName(APPLICATION)))
+						.stackResources().stream().noneMatch((resource) -> "Repository".equals(resource.logicalResourceId())),
+						"Kept repository is not the stack's");
+			}
+			progress.clear();
+			deployer.ensureOperations("1.0.0", IMAGES);
+			assertTrue(progress.contains("operations-test-operations is current"), progress.toString());
+			Path project = directory.resolve("project");
+			Files.writeString(project.resolve("README.md"), "Shop again");
+			DeployerTest.git(project, "add", "README.md");
+			DeployerTest.git(project, "-c", "user.name=Person", "-c", "user.email=person@example.com", "commit", "-q",
+					"-m", "Again");
+			assertEquals(CodePush.Status.PUSHED, deployer.push(project, "main").status());
+		} finally {
+			try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
+				cloudFormation.deleteStack((request) -> request.stackName(Operations.stackName(APPLICATION)));
+			}
+			Thread.sleep(2000);
+			try (CodeCommitClient codeCommit = emulator.client(CodeCommitClient.builder())) {
+				codeCommit.deleteRepository((request) -> request.repositoryName(APPLICATION));
+			}
+		}
+	}
+
+	@UsesAwsEmulatorTest
+	public void investigateRole(@TempDir Path directory) throws Exception {
+		List<String> progress = new ArrayList<>();
+		Deployer deployer = new Deployer(new Deployer.Configuration(directory, "investigate-test", Region.US_EAST_1,
+				DeployerTest.emulatorAccess(emulator)).progress(progress::add));
+		try (IamClient iam = emulator.client(IamClient.builder())) {
+			try {
+				String arn = deployer.ensureInvestigateRole();
+				assertTrue(arn.endsWith(":role/" + Operations.INVESTIGATE_ROLE), arn);
+				assertTrue(progress.contains("Creating " + Operations.INVESTIGATE_ROLE), progress.toString());
+				software.amazon.awssdk.services.iam.model.Role role = iam
+						.getRole((request) -> request.roleName(Operations.INVESTIGATE_ROLE)).role();
+				assertEquals(3600, role.maxSessionDuration());
+				assertTrue(java.net.URLDecoder.decode(role.assumeRolePolicyDocument(), "UTF-8")
+						.contains(":root"), "Taken from the person's sign in");
+
+				// Reads everything, but the data and secrets
+				assertEquals(List.of(Operations.READ_ONLY_POLICY),
+						iam.listAttachedRolePolicies((request) -> request.roleName(Operations.INVESTIGATE_ROLE))
+								.attachedPolicies().stream().map((policy) -> policy.policyArn()).toList());
+				String denied = java.net.URLDecoder.decode(iam.getRolePolicy(
+						(request) -> request.roleName(Operations.INVESTIGATE_ROLE).policyName("no-data"))
+						.policyDocument(), "UTF-8");
+				for (String action : List.of("s3:GetObject", "dynamodb:Scan", "ssm:GetParameter",
+						"secretsmanager:GetSecretValue", "kms:Decrypt", "cognito-idp:ListUsers")) {
+					assertTrue(denied.contains("\"" + action + "\""), action + " denied: " + denied);
+				}
+				assertTrue(denied.contains("\"Deny\""), denied);
+
+				// Again, brought up to date
+				progress.clear();
+				assertEquals(arn, deployer.ensureInvestigateRole());
+				assertTrue(progress.contains("Updating " + Operations.INVESTIGATE_ROLE), progress.toString());
+			} finally {
+				iam.detachRolePolicy((request) -> request.roleName(Operations.INVESTIGATE_ROLE)
+						.policyArn(Operations.READ_ONLY_POLICY));
+				iam.deleteRolePolicy((request) -> request.roleName(Operations.INVESTIGATE_ROLE).policyName("no-data"));
+				iam.deleteRole((request) -> request.roleName(Operations.INVESTIGATE_ROLE));
+			}
 		}
 	}
 

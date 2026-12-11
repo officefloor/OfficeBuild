@@ -49,6 +49,7 @@ import software.amazon.awssdk.services.cloudformation.model.StackResourceSummary
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.OutputLogEvent;
 import software.amazon.awssdk.services.codebuild.CodeBuildClient;
+import software.amazon.awssdk.services.codecommit.CodeCommitClient;
 import software.amazon.awssdk.services.codebuild.model.Build;
 import software.amazon.awssdk.services.codebuild.model.LogsLocation;
 import software.amazon.awssdk.services.codepipeline.CodePipelineClient;
@@ -57,6 +58,8 @@ import software.amazon.awssdk.services.codepipeline.model.ActionExecutionDetail;
 import software.amazon.awssdk.services.codepipeline.model.ActionExecutionStatus;
 import software.amazon.awssdk.services.codepipeline.model.PipelineExecutionSummary;
 import software.amazon.awssdk.services.dsql.DsqlClient;
+import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.iam.model.NoSuchEntityException;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CompletedPart;
 import software.amazon.awssdk.services.s3.model.NoSuchBucketException;
@@ -410,8 +413,16 @@ public class Deployer {
 	 *         operations stack.
 	 */
 	private URI operationsRepository() {
-		String repository = this.operationsOutputs().get(Operations.REPOSITORY_OUTPUT);
-		return (repository == null) ? null : URI.create(repository);
+		if (this.operationsOutputs().isEmpty()) {
+			return null;
+		}
+		// Asked of CodeCommit, as a repository kept from an earlier stack is not the stack's
+		try (CodeCommitClient codeCommit = this.client(CodeCommitClient.builder(), this.configuration.region)) {
+			return URI.create(codeCommit.getRepository((request) -> request.repositoryName(this.configuration.application))
+					.repositoryMetadata().cloneUrlHttp());
+		} catch (software.amazon.awssdk.services.codecommit.model.RepositoryDoesNotExistException ex) {
+			return null;
+		}
 	}
 
 	/*
@@ -483,8 +494,72 @@ public class Deployer {
 		// Made with the person's own rights, never the deploy role
 		return this.deployStack(this.configuration.region, name, Operations.template(),
 				Map.of("Application", this.configuration.application, "ImageRepository", images, "DeployImage",
-						deployImage),
+						deployImage, "KeptRepository", String.valueOf(this.isRepositoryKept(name))),
 				null, null);
+	}
+
+	/**
+	 * Makes the read only role, {@link Operations#INVESTIGATE_ROLE}, or brings
+	 * it up to date. It is one in each account, for every application, taken
+	 * from the person's sign in for an hour at most. Needs the full rights of the
+	 * person's sign in.
+	 *
+	 * @return ARN of the role.
+	 * @throws Exception If fails to make it.
+	 */
+	public String ensureInvestigateRole() throws Exception {
+		String account;
+		try (StsClient sts = this.client(StsClient.builder(), this.configuration.region)) {
+			account = sts.getCallerIdentity().account();
+		}
+		ObjectMapper mapper = new ObjectMapper();
+		String trust = mapper.writeValueAsString(Map.of("Version", "2012-10-17", "Statement",
+				List.of(Map.of("Effect", "Allow", "Principal", Map.of("AWS", "arn:aws:iam::" + account + ":root"),
+						"Action", "sts:AssumeRole"))));
+		String denied = mapper.writeValueAsString(Map.of("Version", "2012-10-17", "Statement",
+				List.of(Map.of("Effect", "Deny", "Action", Operations.INVESTIGATE_DENIED, "Resource", "*"))));
+		String name = Operations.INVESTIGATE_ROLE;
+		try (IamClient iam = this.client(IamClient.builder(), this.configuration.region)) {
+			String arn;
+			try {
+				arn = iam.getRole((request) -> request.roleName(name)).role().arn();
+				iam.updateAssumeRolePolicy((request) -> request.roleName(name).policyDocument(trust));
+				this.configuration.progress.accept("Updating " + name);
+			} catch (NoSuchEntityException ex) {
+				this.configuration.progress.accept("Creating " + name);
+				arn = iam.createRole((request) -> request.roleName(name).assumeRolePolicyDocument(trust)
+						.maxSessionDuration(3600)
+						.description("Reads the account, never its data or secrets, for the AI looking into a problem "
+								+ "with the person. Kept by OfficeBuild"))
+						.role().arn();
+			}
+			iam.putRolePolicy((request) -> request.roleName(name).policyName("no-data").policyDocument(denied));
+			iam.attachRolePolicy((request) -> request.roleName(name).policyArn(Operations.READ_ONLY_POLICY));
+			return arn;
+		}
+	}
+
+	/**
+	 * Indicates whether the code's repository is already in the account, apart
+	 * from the operations stack, kept as an earlier stack was removed or failed to
+	 * be made. The stack then uses it, as making it again would fail.
+	 *
+	 * @param name Name of the operations stack.
+	 * @return <code>true</code> if kept apart from the stack.
+	 */
+	private boolean isRepositoryKept(String name) {
+		try (CodeCommitClient codeCommit = this.client(CodeCommitClient.builder(), this.configuration.region)) {
+			codeCommit.getRepository((request) -> request.repositoryName(this.configuration.application));
+		} catch (software.amazon.awssdk.services.codecommit.model.RepositoryDoesNotExistException ex) {
+			return false;
+		}
+		try (CloudFormationClient cloudFormation = this.client(CloudFormationClient.builder(),
+				this.configuration.region)) {
+			cloudFormation.describeStackResource((request) -> request.stackName(name).logicalResourceId("Repository"));
+			return false; // the stack's own
+		} catch (CloudFormationException ex) {
+			return true; // no stack, or a stack without it
+		}
 	}
 
 	/**

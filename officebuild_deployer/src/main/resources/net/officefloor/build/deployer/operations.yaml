@@ -13,15 +13,22 @@ Parameters:
   DeployImage:
     Type: String
     Description: Image the deploy project runs, kept as Check version last set it
+  KeptRepository:
+    Type: String
+    Description: Whether the code's repository is already in the account, kept from an earlier stack, so is used, not made
+    AllowedValues: ["true", "false"]
+    Default: "false"
 
 Conditions:
   PublicImages: !Equals [!Select [0, !Split ["/", !Ref ImageRepository]], public.ecr.aws]
+  MakeRepository: !Equals [!Ref KeptRepository, "false"]
 
 Resources:
 
-  # The code, never lost
+  # The code, never lost: kept when its stack is removed or fails to be made, and used by the next
   Repository:
     Type: AWS::CodeCommit::Repository
+    Condition: MakeRepository
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:
@@ -160,7 +167,7 @@ Resources:
                   - !Sub "arn:aws:s3:::${Application}-operations-*"
                   - !Sub "arn:aws:s3:::${Application}-operations-*/*"
                   - !Sub arn:aws:cloudformation:*:${AWS::AccountId}:stack/${Application}-operations/*
-                  - !GetAtt Repository.Arn
+                  - !If [MakeRepository, !GetAtt Repository.Arn, !Sub "arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Application}"]
               - Effect: Deny
                 Action: [iam:DeleteRolePermissionsBoundary, iam:CreateUser, iam:CreateAccessKey, iam:CreatePolicyVersion, iam:SetDefaultPolicyVersion]
                 Resource: "*"
@@ -182,7 +189,7 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: codecommit:GitPull
-                Resource: !GetAtt Repository.Arn
+                Resource: !If [MakeRepository, !GetAtt Repository.Arn, !Sub "arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Application}"]
               - Effect: Allow
                 Action: s3:GetObject
                 Resource: !Sub "${Artifacts.Arn}/*"
@@ -270,7 +277,7 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: codecommit:GitPull
-                Resource: !GetAtt Repository.Arn
+                Resource: !If [MakeRepository, !GetAtt Repository.Arn, !Sub "arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Application}"]
               - Effect: Allow
                 Action: s3:GetObject
                 Resource: !Sub "${Artifacts.Arn}/*"
@@ -389,7 +396,7 @@ Resources:
                   - codecommit:UploadArchive
                   - codecommit:GetUploadArchiveStatus
                   - codecommit:CancelUploadArchive
-                Resource: !GetAtt Repository.Arn
+                Resource: !If [MakeRepository, !GetAtt Repository.Arn, !Sub "arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Application}"]
               - Effect: Allow
                 Action: [s3:GetObject, s3:PutObject, s3:GetObjectVersion, s3:GetBucketVersioning, s3:GetBucketLocation]
                 Resource: [!GetAtt Artifacts.Arn, !Sub "${Artifacts.Arn}/*"]
@@ -411,7 +418,7 @@ Resources:
             - Name: Source
               ActionTypeId: { Category: Source, Owner: AWS, Provider: CodeCommit, Version: "1" }
               Configuration:
-                RepositoryName: !GetAtt Repository.Name
+                RepositoryName: !If [MakeRepository, !GetAtt Repository.Name, !Ref Application]
                 BranchName: main
                 PollForSourceChanges: false
                 OutputArtifactFormat: CODEBUILD_CLONE_REF
@@ -454,7 +461,7 @@ Resources:
       EventPattern:
         source: [aws.codecommit]
         detail-type: [CodeCommit Repository State Change]
-        resources: [!GetAtt Repository.Arn]
+        resources: [!If [MakeRepository, !GetAtt Repository.Arn, !Sub "arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Application}"]]
         detail:
           event: [referenceCreated, referenceUpdated]
           referenceType: [branch]
@@ -483,7 +490,7 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: [codecommit:GitPull, codecommit:GitPush, codecommit:GetBranch, codecommit:GetRepository]
-                Resource: !GetAtt Repository.Arn
+                Resource: !If [MakeRepository, !GetAtt Repository.Arn, !Sub "arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Application}"]
               - Effect: Allow
                 Action: cloudformation:DescribeStacks
                 Resource:
@@ -505,7 +512,7 @@ Outputs:
     Description: Version of the operations stack, raised by OfficeBuild as it changes
     Value: "1"
   CloneUrlHttp:
-    Value: !GetAtt Repository.CloneUrlHttp
+    Value: !If [MakeRepository, !GetAtt Repository.CloneUrlHttp, !Sub "https://git-codecommit.${AWS::Region}.amazonaws.com/v1/repos/${Application}"]
   Pipeline:
     Value: !Ref Pipeline
   DeployRole:

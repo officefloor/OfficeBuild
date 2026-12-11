@@ -53,6 +53,29 @@ public class Operations {
 		return IMAGE_REPOSITORY;
 	}
 
+	/**
+	 * Name of the read only role, one in each account, with which the AI looks
+	 * at the account in the AWS console while investigating with the person.
+	 */
+	public static final String INVESTIGATE_ROLE = "officebuild-investigate";
+
+	/**
+	 * Policy the read only role starts from: AWS's own, reading everything.
+	 */
+	static final String READ_ONLY_POLICY = "arn:aws:iam::aws:policy/ReadOnlyAccess";
+
+	/**
+	 * What the read only role is denied, though AWS's read only policy allows it:
+	 * reading the application's data, its people, and secrets.
+	 */
+	static final java.util.List<String> INVESTIGATE_DENIED = java.util.List.of("s3:GetObject",
+			"s3:GetObjectVersion", "dynamodb:GetItem", "dynamodb:BatchGetItem", "dynamodb:Query", "dynamodb:Scan",
+			"dynamodb:GetRecords", "dynamodb:ExecuteStatement", "dynamodb:BatchExecuteStatement",
+			"dynamodb:PartiQLSelect", "dsql:DbConnect", "dsql:DbConnectAdmin", "ssm:GetParameter",
+			"ssm:GetParameters", "ssm:GetParametersByPath", "ssm:GetParameterHistory",
+			"secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue", "kms:Decrypt",
+			"cognito-idp:ListUsers", "cognito-idp:ListUsersInGroup", "cognito-idp:AdminGetUser");
+
 	static final String VERSION_OUTPUT = "Version";
 
 	static final String REPOSITORY_OUTPUT = "CloneUrlHttp";
