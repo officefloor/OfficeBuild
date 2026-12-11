@@ -104,6 +104,8 @@ public class Deployer {
 		private Consumer<String> progress = (message) -> {
 		};
 
+		private String deployRole = null;
+
 		private Duration pollInterval = Duration.ofSeconds(5);
 
 		private Duration stackTimeout = Duration.ofMinutes(60);
@@ -176,6 +178,20 @@ public class Deployer {
 		 */
 		public Configuration progress(Consumer<String> progress) {
 			this.progress = progress;
+			return this;
+		}
+
+		/**
+		 * Gives the role CloudFormation takes to make the application's resources,
+		 * so the caller needs only to pass it, not the rights to make them, as the
+		 * release pipeline's build does. The caller's own rights when not given.
+		 *
+		 * @param deployRole ARN of the role, or <code>null</code> for the
+		 *                   caller's own rights.
+		 * @return <code>this</code>.
+		 */
+		public Configuration deployRole(String deployRole) {
+			this.deployRole = ((deployRole == null) || deployRole.isBlank()) ? null : deployRole;
 			return this;
 		}
 
@@ -1085,7 +1101,7 @@ public class Deployer {
 			if ((existing != null) && List.of("ROLLBACK_COMPLETE", "ROLLBACK_FAILED", "DELETE_FAILED")
 					.contains(existing.stackStatusAsString())) {
 				this.configuration.progress.accept("Removing " + name + ", which failed to be created");
-				cloudFormation.deleteStack((request) -> request.stackName(name));
+				cloudFormation.deleteStack((request) -> request.stackName(name).roleARN(this.configuration.deployRole));
 				this.awaitDeleted(cloudFormation, name);
 				existing = null;
 			}
@@ -1113,7 +1129,8 @@ public class Deployer {
 			String url = templateUrl;
 			cloudFormation.createChangeSet((request) -> {
 				request.stackName(name).changeSetName(changeSetName).changeSetType(type).parameters(given)
-						.capabilities(Capability.CAPABILITY_IAM, Capability.CAPABILITY_NAMED_IAM);
+						.capabilities(Capability.CAPABILITY_IAM, Capability.CAPABILITY_NAMED_IAM)
+						.roleARN(this.configuration.deployRole);
 				if (url != null) {
 					request.templateURL(url);
 				} else {

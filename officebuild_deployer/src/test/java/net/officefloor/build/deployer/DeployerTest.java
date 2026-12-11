@@ -295,6 +295,26 @@ public class DeployerTest {
 	}
 
 	@UsesAwsEmulatorTest
+	public void deploysWithTheDeployRole(@TempDir Path directory) throws Exception {
+		String role = "arn:aws:iam::000000000000:role/deployer-test-deploy";
+		Deployer deployer = new Deployer(configuration(directory, new ArrayList<>()).deployRole(role));
+		try {
+			Deployer.Result result = deployer.deploy();
+
+			// Each stack made by CloudFormation taking the role, not with the caller's rights
+			try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
+				for (String stack : result.getStackNames().values()) {
+					assertEquals(role,
+							cloudFormation.describeStacks((request) -> request.stackName(stack)).stacks().get(0).roleARN(),
+							stack);
+				}
+			}
+		} finally {
+			deployer.destroy();
+		}
+	}
+
+	@UsesAwsEmulatorTest
 	public void saysWhatWasNotAnswered(@TempDir Path directory) throws Exception {
 		Deployer deployer = new Deployer(configuration(directory, new ArrayList<>()).answers((ask) -> Optional.empty()));
 		try {

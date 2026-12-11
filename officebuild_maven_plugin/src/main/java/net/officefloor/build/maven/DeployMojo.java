@@ -89,6 +89,14 @@ public class DeployMojo extends AbstractMojo {
 	String profile;
 
 	/**
+	 * ARN of the role CloudFormation takes to make the application's resources,
+	 * so the caller needs only to pass it, as the release pipeline's build does.
+	 * The caller's own rights when not given.
+	 */
+	@Parameter(property = "officebuild.deployRole")
+	String deployRole;
+
+	/**
 	 * Port of AWS Emulator to use in place of AWS, started if not running, such
 	 * as to try going live end to end. AWS when not given.
 	 */
@@ -149,6 +157,7 @@ public class DeployMojo extends AbstractMojo {
 				(name) -> Optional.ofNullable(this.environmentVariables.apply(secretVariable(name))));
 		configuration.answers(new Answers(this.environmentVariables, this.interactive, getLog()));
 		configuration.progress(getLog()::info);
+		configuration.deployRole(this.deployRole);
 
 		// Deploy, finding the work after deployment in the modules the application uses
 		Deployer.Result result;
