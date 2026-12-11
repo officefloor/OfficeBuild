@@ -35,6 +35,7 @@ import software.amazon.awssdk.awscore.client.builder.AwsClientBuilder;
 import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
@@ -129,6 +130,12 @@ public class DeployerTest {
 		main.output("SeenOrigin", CloudFormationTemplate.ref(FrontDoor.ORIGIN_PARAMETER));
 		main.setting("officecloud.test.bucket", CloudFormationTemplate.ref("Files"));
 
+		// A role, as a function's
+		main.addResource("Role", "AWS::IAM::Role", Map.of("AssumeRolePolicyDocument",
+				Map.of("Version", "2012-10-17", "Statement", List.of(Map.of("Effect", "Allow", "Principal",
+						Map.of("Service", "lambda.amazonaws.com"), "Action", "sts:AssumeRole")))));
+		main.output("RoleName", CloudFormationTemplate.ref("Role"));
+
 		// Secrets, and work after deployment
 		main.secretsPath(SECRETS_PATH);
 		main.requireSecret("generated", CloudFormationTemplate.SecretSource.GENERATED_KEY, "Key");
@@ -168,6 +175,13 @@ public class DeployerTest {
 	}
 
 	private static AwsAccess emulatorAccess() {
+		return emulatorAccess(emulator);
+	}
+
+	/**
+	 * Reaches AWS Emulator, as the deployer does.
+	 */
+	static AwsAccess emulatorAccess(AwsEmulatorExtension emulator) {
 		return new AwsAccess() {
 
 			@Override
@@ -315,6 +329,42 @@ public class DeployerTest {
 	}
 
 	@UsesAwsEmulatorTest
+	public void rolesCarryTheBoundary(@TempDir Path directory) throws Exception {
+		String boundary;
+		try (IamClient iam = emulator.client(IamClient.builder())) {
+			boundary = iam.createPolicy((request) -> request.policyName("deployer-test-boundary").policyDocument(
+					"{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"logs:*\",\"Resource\":\"*\"}]}"))
+					.policy().arn();
+		}
+		Deployer deployer = new Deployer(configuration(directory, new ArrayList<>()).permissionsBoundary(boundary));
+		try {
+			String role = deployer.deploy().getOutputs().get("Main").get("RoleName");
+			try (IamClient iam = emulator.client(IamClient.builder())) {
+				assertEquals(boundary, iam.getRole((request) -> request.roleName(role)).role().permissionsBoundary()
+						.permissionsBoundaryArn(), "Role carries the boundary");
+			}
+		} finally {
+			deployer.destroy();
+			try (IamClient iam = emulator.client(IamClient.builder())) {
+				iam.deletePolicy((request) -> request.policyArn(boundary));
+			}
+		}
+	}
+
+	@Test
+	public void boundaryOnlyOnRoles() {
+		String template = "{\"Resources\":{\"Role\":{\"Type\":\"AWS::IAM::Role\",\"Properties\":{\"Path\":\"/\"}},"
+				+ "\"Bare\":{\"Type\":\"AWS::IAM::Role\"},\"Bucket\":{\"Type\":\"AWS::S3::Bucket\"}}}";
+		String bounded = Deployer.withBoundary(template, "arn:aws:iam::1:policy/b");
+		assertEquals("{\"Resources\":{\"Role\":{\"Type\":\"AWS::IAM::Role\",\"Properties\":{\"Path\":\"/\","
+				+ "\"PermissionsBoundary\":\"arn:aws:iam::1:policy/b\"}},\"Bare\":{\"Type\":\"AWS::IAM::Role\","
+				+ "\"Properties\":{\"PermissionsBoundary\":\"arn:aws:iam::1:policy/b\"}},\"Bucket\":{\"Type\":\"AWS::S3::Bucket\"}}}",
+				bounded);
+		String noRoles = "{\"Resources\":{\"Bucket\":{\"Type\":\"AWS::S3::Bucket\"}}}";
+		assertEquals(noRoles, Deployer.withBoundary(noRoles, "arn:aws:iam::1:policy/b"), "Unchanged");
+	}
+
+	@UsesAwsEmulatorTest
 	public void saysWhatWasNotAnswered(@TempDir Path directory) throws Exception {
 		Deployer deployer = new Deployer(configuration(directory, new ArrayList<>()).answers((ask) -> Optional.empty()));
 		try {
@@ -422,7 +472,7 @@ public class DeployerTest {
 		}
 	}
 
-	private static String git(Path folder, String... arguments) throws Exception {
+	static String git(Path folder, String... arguments) throws Exception {
 		List<String> command = new ArrayList<>(List.of("git"));
 		command.addAll(List.of(arguments));
 		Process process = new ProcessBuilder(command).directory(folder.toFile()).redirectErrorStream(true).start();

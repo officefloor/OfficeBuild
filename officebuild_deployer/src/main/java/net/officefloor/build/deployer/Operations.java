@@ -1,0 +1,175 @@
+package net.officefloor.build.deployer;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+
+/**
+ * The stack that runs an application, <code>&lt;application&gt;-operations</code>:
+ * its code's repository, the release pipeline, the boundary of the roles the
+ * application's stacks make, and the roles that deploy it. See The operations
+ * stack in OfficeBuild's <code>docs/design.md</code>.
+ *
+ * @author Daniel Sagenschneider
+ */
+public class Operations {
+
+	/**
+	 * Version of the operations stack, raised as it changes, so an older one is
+	 * upgraded. Matches the <code>Version</code> output of its template.
+	 */
+	public static final int VERSION = 1;
+
+	/**
+	 * Repository of the build images, tagged with the platform's version.
+	 */
+	public static final String IMAGE_REPOSITORY = "public.ecr.aws/officefloor/officebuild";
+
+	static final String VERSION_OUTPUT = "Version";
+
+	static final String REPOSITORY_OUTPUT = "CloneUrlHttp";
+
+	static final String PIPELINE_OUTPUT = "Pipeline";
+
+	static final String DEPLOY_ROLE_OUTPUT = "DeployRole";
+
+	static final String BOUNDARY_OUTPUT = "Boundary";
+
+	static final String NARROW_ROLE_OUTPUT = "NarrowRole";
+
+	/**
+	 * Prefix of the line Check version writes with its status.
+	 */
+	static final String PIPELINE_ANSWER = "OFFICEBUILD_PIPELINE ";
+
+	/**
+	 * How the operations stack stands against this OfficeBuild.
+	 */
+	public static enum Status {
+
+		/**
+		 * There is no operations stack, so it is to be made.
+		 */
+		none,
+
+		/**
+		 * It is this version.
+		 */
+		current,
+
+		/**
+		 * It is older, so it is to be upgraded.
+		 */
+		older,
+
+		/**
+		 * It was made by a newer OfficeBuild, so it is never changed.
+		 */
+		newer;
+
+		/**
+		 * Obtains the status from the stack's version.
+		 *
+		 * @param version Version output, or <code>null</code> if no stack.
+		 * @return {@link Status}.
+		 */
+		static Status of(String version) {
+			if (version == null) {
+				return none;
+			}
+			int running;
+			try {
+				running = Integer.parseInt(version.trim());
+			} catch (NumberFormatException ex) {
+				return newer; // not understood, so never changed
+			}
+			return (running == VERSION) ? current : (running < VERSION) ? older : newer;
+		}
+	}
+
+	/**
+	 * How the pipeline's latest run went.
+	 */
+	public static enum Run {
+
+		/**
+		 * No run yet.
+		 */
+		none,
+
+		/**
+		 * Still running.
+		 */
+		running,
+
+		/**
+		 * Deployed.
+		 */
+		succeeded,
+
+		/**
+		 * No build image for the application's <code>officebuild-version</code>,
+		 * so nothing was deployed.
+		 */
+		image_not_found,
+
+		/**
+		 * The deploy failed, so CloudFormation left the application as it was.
+		 */
+		deploy_failed,
+
+		/**
+		 * Failed otherwise, or was stopped.
+		 */
+		failed
+	}
+
+	/**
+	 * Obtains the name of the operations stack.
+	 *
+	 * @param application Name of the application.
+	 * @return Name of the stack.
+	 */
+	public static String stackName(String application) {
+		return application + "-operations";
+	}
+
+	/**
+	 * Obtains the template of the operations stack.
+	 *
+	 * @return Template.
+	 */
+	static String template() {
+		try (InputStream template = Operations.class.getResourceAsStream("operations.yaml")) {
+			if (template == null) {
+				throw new IllegalStateException("No operations.yaml beside " + Operations.class.getName());
+			}
+			return new String(template.readAllBytes(), StandardCharsets.UTF_8);
+		} catch (IOException ex) {
+			throw new IllegalStateException("Failed to read operations.yaml", ex);
+		}
+	}
+
+	/**
+	 * Reads the status Check version wrote in its log.
+	 *
+	 * @param line Line of the log.
+	 * @return Status, or <code>null</code> if the line gives none.
+	 */
+	static String checkVersionStatus(String line) {
+		int start = (line == null) ? -1 : line.indexOf(PIPELINE_ANSWER);
+		if (start < 0) {
+			return null;
+		}
+		java.util.regex.Matcher status = java.util.regex.Pattern.compile("\"status\"\\s*:\\s*\"([a-z_]+)\"")
+				.matcher(line.substring(start + PIPELINE_ANSWER.length()));
+		return status.find() ? status.group(1) : null;
+	}
+
+	/**
+	 * All access is through {@link Deployer}.
+	 */
+	private Operations() {
+	}
+
+}

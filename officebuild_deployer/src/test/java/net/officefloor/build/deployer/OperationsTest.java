@@ -1,0 +1,177 @@
+package net.officefloor.build.deployer;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.io.TempDir;
+
+import net.officefloor.cloud.awsemulator.AwsEmulatorExtension;
+import net.officefloor.cloud.awsemulator.UsesAwsEmulatorTest;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.codebuild.CodeBuildClient;
+import software.amazon.awssdk.services.codecommit.CodeCommitClient;
+import software.amazon.awssdk.services.iam.IamClient;
+
+/**
+ * Tests the operations stack against AWS Emulator: made with its repository,
+ * pipeline, boundary and roles, read with fixed statuses, and pushed to.
+ *
+ * @author Daniel Sagenschneider
+ */
+public class OperationsTest {
+
+	private static final String APPLICATION = "operations-test";
+
+	private static final String IMAGES = "000000000000.dkr.ecr.us-east-1.amazonaws.com/officebuild";
+
+	@RegisterExtension
+	static final AwsEmulatorExtension emulator = new AwsEmulatorExtension();
+
+	@Test
+	public void statusFromVersion() {
+		assertEquals(Operations.Status.none, Operations.Status.of(null));
+		assertEquals(Operations.Status.current, Operations.Status.of(String.valueOf(Operations.VERSION)));
+		assertEquals(Operations.Status.older, Operations.Status.of(String.valueOf(Operations.VERSION - 1)));
+		assertEquals(Operations.Status.newer, Operations.Status.of(String.valueOf(Operations.VERSION + 1)));
+		assertEquals(Operations.Status.newer, Operations.Status.of("2.0"), "Not understood, so never changed");
+	}
+
+	@Test
+	public void templateVersionMatches() {
+		assertTrue(Operations.template().contains("  Version:\n    Description: Version of the operations stack, "
+				+ "raised by OfficeBuild as it changes\n    Value: \"" + Operations.VERSION + "\"\n"),
+				"Template's Version output is " + Operations.VERSION);
+	}
+
+	@Test
+	public void checkVersionStatusFromItsLog() {
+		assertEquals("image_not_found", Operations
+				.checkVersionStatus("OFFICEBUILD_PIPELINE {\"status\":\"image_not_found\",\"version\":\"1.0.0\"}"));
+		assertEquals("image_set",
+				Operations.checkVersionStatus("[Container] OFFICEBUILD_PIPELINE {\"status\": \"image_set\"}\n"));
+		assertNull(Operations.checkVersionStatus("Running command set -e"));
+		assertNull(Operations.checkVersionStatus(null));
+	}
+
+	@UsesAwsEmulatorTest
+	public void makesReadsAndPushes(@TempDir Path directory) throws Exception {
+		List<String> progress = new ArrayList<>();
+		Deployer deployer = new Deployer(new Deployer.Configuration(directory, APPLICATION, Region.US_EAST_1,
+				DeployerTest.emulatorAccess(emulator)).progress(progress::add)
+				.timing(Duration.ofMillis(100), Duration.ofMinutes(2)));
+		try {
+			assertEquals(Operations.Status.none, deployer.operationsStatus());
+			assertEquals(Operations.Run.none, deployer.latestRun());
+
+			// Made
+			Map<String, String> outputs = deployer.ensureOperations("1.0.0", IMAGES);
+			assertTrue(progress.contains("Creating operations-test-operations"), progress.toString());
+			assertEquals(Operations.Status.current, deployer.operationsStatus());
+			assertEquals(String.valueOf(Operations.VERSION), outputs.get(Operations.VERSION_OUTPUT));
+			assertEquals(APPLICATION, outputs.get(Operations.PIPELINE_OUTPUT));
+			assertTrue(outputs.get(Operations.REPOSITORY_OUTPUT).endsWith("/" + APPLICATION), outputs.toString());
+
+			// The deploy project starts on the image of the application's version
+			try (CodeBuildClient codeBuild = emulator.client(CodeBuildClient.builder())) {
+				assertEquals(IMAGES + ":1.0.0",
+						codeBuild.batchGetProjects((request) -> request.names(APPLICATION + "-deploy")).projects()
+								.get(0).environment().image());
+			}
+
+			// The boundary, and the narrow role lasting an hour at most
+			try (IamClient iam = emulator.client(IamClient.builder())) {
+				assertEquals(APPLICATION + "-boundary",
+						iam.getPolicy((request) -> request.policyArn(outputs.get(Operations.BOUNDARY_OUTPUT)))
+								.policy().policyName());
+				String narrow = outputs.get(Operations.NARROW_ROLE_OUTPUT);
+				assertEquals(3600, iam.getRole((request) -> request.roleName(narrow.substring(narrow.indexOf('/') + 1)))
+						.role().maxSessionDuration());
+			}
+
+			// Again, nothing to do
+			progress.clear();
+			deployer.ensureOperations("1.0.0", IMAGES);
+			assertTrue(progress.contains("operations-test-operations is current"), progress.toString());
+
+			// Pushed to its repository, not one of its own
+			Path project = directory.resolve("project");
+			Files.createDirectories(project);
+			DeployerTest.git(project, "init", "-q", "-b", "main");
+			Files.writeString(project.resolve("README.md"), "Shop");
+			DeployerTest.git(project, "add", "README.md");
+			DeployerTest.git(project, "-c", "user.name=Person", "-c", "user.email=person@example.com", "commit", "-q",
+					"-m", "First");
+			progress.clear();
+			assertEquals(CodePush.Status.PUSHED, deployer.push(project, "main").status());
+			assertTrue(progress.stream().noneMatch((line) -> line.contains("-repository")), progress.toString());
+			try (CodeCommitClient codeCommit = emulator.client(CodeCommitClient.builder())) {
+				assertEquals(DeployerTest.git(project, "rev-parse", "HEAD"), codeCommit
+						.getBranch((request) -> request.repositoryName(APPLICATION).branchName("main")).branch()
+						.commitId());
+			}
+
+			// The pipeline's run is read with a fixed status. AWS Emulator's builds run
+			// in an environment of their own, so Check version can not pass there
+			Operations.Run run = deployer.latestRun();
+			assertTrue(List.of(Operations.Run.running, Operations.Run.failed).contains(run), run.name());
+
+		} finally {
+			try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
+				cloudFormation.deleteStack((request) -> request.stackName(Operations.stackName(APPLICATION)));
+			}
+			Thread.sleep(2000);
+		}
+
+		// The code is kept when the stack is removed
+		try (CodeCommitClient codeCommit = emulator.client(CodeCommitClient.builder())) {
+			assertEquals(APPLICATION, codeCommit.getRepository((request) -> request.repositoryName(APPLICATION))
+					.repositoryMetadata().repositoryName());
+			codeCommit.deleteRepository((request) -> request.repositoryName(APPLICATION));
+		}
+	}
+
+	@UsesAwsEmulatorTest
+	public void newerNeverChanged(@TempDir Path directory) throws Exception {
+		Deployer deployer = new Deployer(new Deployer.Configuration(directory, "operations-newer", Region.US_EAST_1,
+				DeployerTest.emulatorAccess(emulator)).timing(Duration.ofMillis(100), Duration.ofMinutes(2)));
+		String newer = Operations.template().replace("    Value: \"" + Operations.VERSION + "\"\n",
+				"    Value: \"" + (Operations.VERSION + 1) + "\"\n");
+		try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
+			cloudFormation.createStack((request) -> request.stackName("operations-newer-operations").templateBody(newer)
+					.capabilities(software.amazon.awssdk.services.cloudformation.model.Capability.CAPABILITY_NAMED_IAM)
+					.parameters(
+							software.amazon.awssdk.services.cloudformation.model.Parameter.builder()
+									.parameterKey("Application").parameterValue("operations-newer").build(),
+							software.amazon.awssdk.services.cloudformation.model.Parameter.builder()
+									.parameterKey("ImageRepository").parameterValue(IMAGES).build(),
+							software.amazon.awssdk.services.cloudformation.model.Parameter.builder()
+									.parameterKey("DeployImage").parameterValue(IMAGES + ":2.0.0").build()));
+			cloudFormation.waiter().waitUntilStackCreateComplete((request) -> request.stackName("operations-newer-operations"));
+			try {
+				assertEquals(Operations.Status.newer, deployer.operationsStatus());
+				IllegalStateException failure = assertThrows(IllegalStateException.class,
+						() -> deployer.ensureOperations("1.0.0", IMAGES));
+				assertTrue(failure.getMessage().contains("newer OfficeBuild"), failure.getMessage());
+			} finally {
+				cloudFormation.deleteStack((request) -> request.stackName("operations-newer-operations"));
+				Thread.sleep(2000);
+				try (CodeCommitClient codeCommit = emulator.client(CodeCommitClient.builder())) {
+					codeCommit.deleteRepository((request) -> request.repositoryName("operations-newer"));
+				}
+			}
+		}
+	}
+
+}

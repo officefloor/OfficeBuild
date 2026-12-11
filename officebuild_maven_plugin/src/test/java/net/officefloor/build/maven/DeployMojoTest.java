@@ -150,6 +150,51 @@ public class DeployMojoTest {
 	}
 
 	@UsesAwsEmulatorTest
+	public void operationsAnswersItsStatus(@TempDir Path base) throws Exception {
+		List<String> infos = new ArrayList<>();
+		OperationsMojo mojo = new OperationsMojo();
+		mojo.baseDirectory = base.toFile();
+		mojo.application = "operations-goal-test";
+		mojo.region = "us-east-1";
+		mojo.officebuildVersion = "1.0.0";
+		mojo.imageRepository = "000000000000.dkr.ecr.us-east-1.amazonaws.com/officebuild";
+		mojo.access = emulatorAccess();
+		mojo.setLog(new SystemStreamLog() {
+			@Override
+			public void info(CharSequence content) {
+				infos.add(content.toString());
+			}
+		});
+		java.util.function.Supplier<String> answer = () -> infos.stream()
+				.filter((info) -> info.startsWith(OperationsMojo.ANSWER_LINE)).reduce((first, last) -> last)
+				.orElseThrow();
+		try {
+			// Read only, before it is made
+			assertDoesNotThrow(() -> mojo.execute());
+			assertEquals("OFFICEBUILD_OPERATIONS {\"status\":\"none\",\"run\":\"none\"}", answer.get());
+
+			// Made, then nothing to do
+			mojo.setUp = true;
+			assertDoesNotThrow(() -> mojo.execute());
+			assertTrue(answer.get().startsWith("OFFICEBUILD_OPERATIONS {\"set_up\":\"made\",\"status\":\"current\""),
+					answer.get());
+			assertDoesNotThrow(() -> mojo.execute());
+			assertTrue(answer.get().startsWith("OFFICEBUILD_OPERATIONS {\"set_up\":\"unchanged\",\"status\":\"current\""),
+					answer.get());
+		} finally {
+			try (software.amazon.awssdk.services.cloudformation.CloudFormationClient cloudFormation = emulator
+					.client(software.amazon.awssdk.services.cloudformation.CloudFormationClient.builder())) {
+				cloudFormation.deleteStack((request) -> request.stackName("operations-goal-test-operations"));
+			}
+			Thread.sleep(2000);
+			try (software.amazon.awssdk.services.codecommit.CodeCommitClient codeCommit = emulator
+					.client(software.amazon.awssdk.services.codecommit.CodeCommitClient.builder())) {
+				codeCommit.deleteRepository((request) -> request.repositoryName("operations-goal-test"));
+			}
+		}
+	}
+
+	@UsesAwsEmulatorTest
 	public void reachesTheEmulatorOnItsPort(@TempDir Path base) throws Exception {
 		git(base, "init", "-q", "-b", "main");
 		Files.writeString(base.resolve("README.md"), "Shop");

@@ -339,6 +339,44 @@ Deploying writes what the work after deployment asked but got no answer into `de
 
 `Project.setRegion` sets the application's `<region>`, as the person chooses at the first release, adding it after the application's name if not there.
 
+### The operations stack
+
+Designed on 11 December 2026, for step 14.3 of Building it in OfficeAssistant's `docs/lifecycle.md`, after trying the pipeline and its narrow roles in a real account in step 14.2. See The release pipeline there for why.
+
+Each application has a stack that runs it, `<application>-operations`, beside the application's own stacks. It is made at the first going live, with the person's full sign in, and upgraded when OfficeBuild's is newer. `destroy` never touches it. It holds:
+
+| Resource | Why |
+| --- | --- |
+| The repository | The code, named as the application, with `DeletionPolicy` and `UpdateReplacePolicy` of `Retain`, so the code is never lost. It takes the place of `<application>-repository` |
+| The pipeline | CodePipeline V2, queued: Source from `main`, Check version, then Deploy |
+| The trigger | An EventBridge rule starting the pipeline as `main` moves |
+| The artifacts' bucket and the builds' log group | What the pipeline passes between actions, kept 3 days, and the builds' logs, kept 30 days |
+| Check version | A CodeBuild project on AWS's own image, keeping the deploy project's image matching `officebuild-version` |
+| Deploy | A CodeBuild project running `officebuild:deploy` from the build image of the application's `officebuild-version` |
+| The boundary | A managed policy, `<application>-boundary`, the most any role the application's stacks make may do |
+| The roles | Check version's, the build's, the deploy role, the pipeline's, the trigger's, and the narrow role |
+
+Its outputs are `Version`, the operations stack's own version, a whole number OfficeBuild raises as it changes the stack, the repository's `CloneUrlHttp`, and the ARNs of the deploy role, the boundary and the narrow role.
+
+**The roles.** Each may do only what it was found to need in step 14.2:
+
+* **Check version** may pull the repository, read the pipeline's artifacts, describe the build images, read and update the deploy project alone, and write its log.
+* **The build** may pull the repository and the build image, write its log, and change only the application's stacks, here and in `us-east-1`: `CreateChangeSet` and `DeleteStack` only when `cloudformation:RoleArn` names the deploy role, so it can never change a stack with its own rights. It may pass the deploy role to CloudFormation alone, upload to the application's buckets, read and write secrets under `/officecloud/`, and make the calls of the work after deployment: four Cognito calls on the account's user pools, the storage bucket's CORS, and SES's identities. It may never touch the operations stack.
+* **The deploy role**, which CloudFormation takes, may use the services OfficeCloud's components make, named by the application where AWS allows: roles, functions, log groups, buckets and tables beginning with the application's name. Cognito, CloudFront, WAF, SES, DSQL, SNS, CloudWatch alarms and the pricing plan are named by AWS, so are not. It may make a role, or change one's policies, only when the role carries the boundary, and may never remove a boundary. It may never touch the operations stack, its roles or the repository, and may never make an IAM user or access key.
+* **The boundary** allows what the application's functions do: their own logs, invoking functions, the application's tables and buckets, secrets under `/officecloud/`, Cognito, SES sending and DSQL connecting. It allows nothing of IAM. So bad code reaching `main` can make only a function that does what an application's function may.
+* **The pipeline's** may read the repository and the artifacts, and start and follow the two builds. **The trigger's** may start the pipeline alone.
+* **The narrow role** trusts the account, so the person's full sign in may take it, for an hour at most. It may push to and pull from the repository, read the operations stack and the application's stacks, and follow the pipeline's runs and builds. Step 15 adds reading costs, and step 18 turning the upgrade job on or off.
+
+**Every role of the application carries the boundary.** `deploy` given `-Dofficebuild.permissionsBoundary=<ARN>` sets `PermissionsBoundary` on every `AWS::IAM::Role` of the application's stacks before deploying them, so a role any component makes carries it, with nothing asked of OfficeCloud. The pipeline's build passes it beside the deploy role. A developer deploying from their own computer passes neither, as before.
+
+**The image is kept matching.** CodeBuild takes a project's image from its settings as a build starts, so Check version sets the deploy project's image to that of the `officebuild-version` about to be deployed, by its digest, answering `image_set`, `image_matches` or `image_not_found`, which stops the run before anything is deployed. The operations stack names the deploy project's image as a parameter. Upgrading the stack passes the project's current image back, so an upgrade never sets it back. Build images are in Amazon ECR Public, `public.ecr.aws/officefloor/officebuild`, tagged with the platform's version. The stack takes the images' repository as a parameter, so a trial uses one in the account's own ECR until step 17 publishes them.
+
+**Reading it, with fixed statuses.** `officebuild:operations` answers one line, `OFFICEBUILD_OPERATIONS` and its JSON: the `status`, `none` when there is no stack, `current`, `older`, to upgrade, or `newer`, made by a newer OfficeBuild, which is never changed, and the pipeline's latest `run`, `none`, `running`, `succeeded`, `image_not_found`, `deploy_failed` or `failed`, never AWS's text. `image_not_found` is read from the line Check version writes in its log. Given `-Dofficebuild.setUp`, it makes or upgrades the stack with the person's full rights, adding `set_up`, `made`, `upgraded` or `unchanged`. `push` pushes to the operations stack's repository once there is one. Until OfficeAssistant makes it at going live, in step 14.4, it still makes `<application>-repository`.
+
+AWS Emulator, tried on 11 December 2026, makes every resource the stack holds, keeps a role's boundary, and runs a pipeline started by hand, through CodeBuild. But its CodeBuild runs the commands in a bare environment of its own, not the image named, and a branch moving does not start the pipeline. So `OperationsTest` makes the stack on the emulator, reads it and pushes to it, and the pipeline's deploy is proven in a real account.
+
+**The build image** is built by `build-image/build.sh`, from `build-image/Dockerfile`, with the same fixed versions as OfficeAssistant's image, tagged `public.ecr.aws/officefloor/officebuild:<platform version>`. It fills Maven's repository and pnpm's store by building the template's application at that version, so it holds what the platform names, about 1 GB. A deploy fetches only what an application adds, preferring what the image holds. Until step 17 publishes the platform, it takes the parts built on this computer from the local Maven repository and the local registry. Step 17's release job builds and publishes it.
+
 ### Open questions
 
 * Whether the goal to create an application from the template is also offered without a project, as `mvn net.officefloor.build:officebuild-maven-plugin:create`, for developers.

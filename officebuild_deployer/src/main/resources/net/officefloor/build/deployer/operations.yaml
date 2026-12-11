@@ -1,0 +1,515 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Runs the application, kept by OfficeBuild. See The operations stack in OfficeBuild's docs/design.md.
+
+Parameters:
+  Application:
+    Type: String
+    Description: Name of the application, naming its stacks and resources
+    AllowedPattern: "[a-z][a-z0-9-]{0,39}"
+  ImageRepository:
+    Type: String
+    Description: Repository of the build images, tagged with the platform's version
+    Default: public.ecr.aws/officefloor/officebuild
+  DeployImage:
+    Type: String
+    Description: Image the deploy project runs, kept as Check version last set it
+
+Conditions:
+  PublicImages: !Equals [!Select [0, !Split ["/", !Ref ImageRepository]], public.ecr.aws]
+
+Resources:
+
+  # The code, never lost
+  Repository:
+    Type: AWS::CodeCommit::Repository
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      RepositoryName: !Ref Application
+      RepositoryDescription: !Sub Code of ${Application}, kept by OfficeBuild
+
+  Artifacts:
+    Type: AWS::S3::Bucket
+    Properties:
+      LifecycleConfiguration:
+        Rules:
+          - Status: Enabled
+            ExpirationInDays: 3
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  BuildLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/codebuild/${Application}-operations
+      RetentionInDays: 30
+
+  # The most any role the application's stacks make may do
+  Boundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub ${Application}-boundary
+      Description: !Sub The most a role of ${Application} may do, kept by OfficeBuild
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: [logs:CreateLogStream, logs:PutLogEvents]
+            Resource: !Sub arn:aws:logs:*:${AWS::AccountId}:log-group:/aws/lambda/${Application}-*
+          - Effect: Allow
+            Action: [lambda:InvokeFunction, lambda:InvokeFunctionUrl]
+            Resource: !Sub arn:aws:lambda:*:${AWS::AccountId}:function:${Application}-*
+          - Effect: Allow
+            Action: dynamodb:*
+            Resource: !Sub arn:aws:dynamodb:*:${AWS::AccountId}:table/${Application}*
+          - Effect: Allow
+            Action: [s3:GetObject, s3:PutObject, s3:DeleteObject, s3:ListBucket]
+            Resource: [!Sub "arn:aws:s3:::${Application}-*", !Sub "arn:aws:s3:::${Application}-*/*"]
+          - Effect: Allow
+            Action: ssm:GetParameter
+            Resource: !Sub arn:aws:ssm:*:${AWS::AccountId}:parameter/officecloud/*
+          - Effect: Allow
+            Action: kms:Decrypt
+            Resource: "*"
+            Condition:
+              StringLike: { kms:ViaService: ssm.*.amazonaws.com }
+          - Effect: Allow
+            Action: ses:SendEmail
+            Resource: "*"
+          - Effect: Allow
+            Action: cognito-idp:*
+            Resource: !Sub arn:aws:cognito-idp:*:${AWS::AccountId}:userpool/*
+          - Effect: Allow
+            Action: [dsql:DbConnect, dsql:DbConnectAdmin]
+            Resource: !Sub arn:aws:dsql:*:${AWS::AccountId}:cluster/*
+          # Nothing of the operations stack
+          - Effect: Deny
+            Action: "*"
+            Resource:
+              - !Sub "arn:aws:s3:::${Application}-operations-*"
+              - !Sub "arn:aws:s3:::${Application}-operations-*/*"
+
+  # CloudFormation takes this role to make the application's resources
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: !Sub CloudFormation makes the resources of ${Application} as this role, kept by OfficeBuild
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: cloudformation.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: deploy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # Roles only with the boundary, which is never removed
+              - Effect: Allow
+                Action: [iam:CreateRole, iam:PutRolePermissionsBoundary, iam:PutRolePolicy, iam:AttachRolePolicy, iam:DetachRolePolicy, iam:DeleteRolePolicy, iam:UpdateAssumeRolePolicy]
+                Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/${Application}-*
+                Condition:
+                  StringEquals: { iam:PermissionsBoundary: !Ref Boundary }
+              - Effect: Allow
+                Action: [iam:DeleteRole, iam:GetRole, iam:GetRolePolicy, iam:ListRolePolicies, iam:ListAttachedRolePolicies, iam:TagRole, iam:UntagRole, iam:UpdateRole, iam:UpdateRoleDescription]
+                Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/${Application}-*
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/${Application}-*
+                Condition:
+                  StringEquals: { iam:PassedToService: lambda.amazonaws.com }
+              - Effect: Allow
+                Action: lambda:*
+                Resource: !Sub arn:aws:lambda:*:${AWS::AccountId}:function:${Application}-*
+              - Effect: Allow
+                Action: logs:*
+                Resource: !Sub arn:aws:logs:*:${AWS::AccountId}:log-group:/aws/lambda/${Application}-*
+              - Effect: Allow
+                Action: logs:DescribeLogGroups
+                Resource: "*"
+              - Effect: Allow
+                Action: s3:*
+                Resource: [!Sub "arn:aws:s3:::${Application}-*", !Sub "arn:aws:s3:::${Application}-*/*"]
+              - Effect: Allow
+                Action: dynamodb:*
+                Resource: !Sub arn:aws:dynamodb:*:${AWS::AccountId}:table/${Application}*
+              # Named by AWS, so not by the application
+              - Effect: Allow
+                Action:
+                  - cognito-idp:*
+                  - cloudfront:*
+                  - wafv2:*
+                  - cloudwatch:PutMetricAlarm
+                  - cloudwatch:DeleteAlarms
+                  - cloudwatch:DescribeAlarms
+                  - cloudwatch:TagResource
+                  - sns:*
+                  - ses:*
+                  - dsql:*
+                  - pricingplanmanager:*
+                Resource: "*"
+              # Never the operations stack, its roles, its bucket or the repository
+              - Effect: Deny
+                Action: "*"
+                Resource:
+                  - !Sub arn:aws:iam::${AWS::AccountId}:role/${Application}-operations-*
+                  - !Sub "arn:aws:s3:::${Application}-operations-*"
+                  - !Sub "arn:aws:s3:::${Application}-operations-*/*"
+                  - !Sub arn:aws:cloudformation:*:${AWS::AccountId}:stack/${Application}-operations/*
+                  - !GetAtt Repository.Arn
+              - Effect: Deny
+                Action: [iam:DeleteRolePermissionsBoundary, iam:CreateUser, iam:CreateAccessKey, iam:CreatePolicyVersion, iam:SetDefaultPolicyVersion]
+                Resource: "*"
+
+  # Check version: the deploy project's image is that of the officebuild-version about to be deployed
+  CheckRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: codebuild.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: check
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: codecommit:GitPull
+                Resource: !GetAtt Repository.Arn
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "${Artifacts.Arn}/*"
+              - Effect: Allow
+                Action: ecr:DescribeImages
+                Resource: !Sub
+                  - arn:aws:ecr:${AWS::Region}:${AWS::AccountId}:repository/${Name}
+                  - Name: !Select [1, !Split ["/", !Ref ImageRepository]]
+              - Effect: Allow
+                Action: [codebuild:BatchGetProjects, codebuild:UpdateProject]
+                Resource: !Sub arn:aws:codebuild:${AWS::Region}:${AWS::AccountId}:project/${Application}-deploy
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt BuildLogs.Arn
+
+  CheckVersion:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: !Sub ${Application}-check-version
+      Description: Sets the deploy project's image to that of the officebuild-version about to be deployed
+      ServiceRole: !GetAtt CheckRole.Arn
+      Artifacts: { Type: CODEPIPELINE }
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: aws/codebuild/amazonlinux-x86_64-standard:5.0
+        EnvironmentVariables:
+          - { Name: DEPLOY_PROJECT, Value: !Sub "${Application}-deploy" }
+          - { Name: IMAGES, Value: !Ref ImageRepository }
+      LogsConfig:
+        CloudWatchLogs: { Status: ENABLED, GroupName: !Ref BuildLogs }
+      TimeoutInMinutes: 10
+      Source:
+        Type: CODEPIPELINE
+        BuildSpec: |
+          version: 0.2
+          phases:
+            build:
+              commands:
+                - |
+                  set -e
+                  answer() { echo "OFFICEBUILD_PIPELINE {\"status\":\"$1\",\"version\":\"$VERSION\"}"; }
+                  VERSION=$(python3 -c "import xml.etree.ElementTree as E; n='{http://maven.apache.org/POM/4.0.0}'; print(E.parse('pom.xml').getroot().find(n + 'properties/' + n + 'officebuild-version').text.strip())")
+                  case "$IMAGES" in
+                    public.ecr.aws/*)
+                      NAME="${IMAGES#public.ecr.aws/}"
+                      TOKEN=$(curl -sf "https://public.ecr.aws/token/?scope=repository:$NAME:pull" | python3 -c "import json,sys; print(json.load(sys.stdin)['token'])")
+                      DIGEST=$(curl -sfI -H "Authorization: Bearer $TOKEN" \
+                        -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+                        "https://public.ecr.aws/v2/$NAME/manifests/$VERSION" | tr -d '\r' | awk 'tolower($1)=="docker-content-digest:" {print $2}') || true
+                      ;;
+                    *)
+                      DIGEST=$(aws ecr describe-images --repository-name "${IMAGES#*/}" --image-ids imageTag="$VERSION" --query 'imageDetails[0].imageDigest' --output text 2>/dev/null) || true
+                      ;;
+                  esac
+                  if [ -z "$DIGEST" ] || [ "$DIGEST" = "None" ]; then
+                    answer image_not_found
+                    exit 1
+                  fi
+                  WANT="$IMAGES@$DIGEST"
+                  aws codebuild batch-get-projects --names "$DEPLOY_PROJECT" --query 'projects[0].environment' --output json > environment.json
+                  HAVE=$(python3 -c "import json; print(json.load(open('environment.json'))['image'])")
+                  if [ "$HAVE" = "$WANT" ]; then
+                    answer image_matches
+                  else
+                    python3 -c "import json,sys; e=json.load(open('environment.json')); e['image']=sys.argv[1]; json.dump(e, open('environment.json','w'))" "$WANT"
+                    aws codebuild update-project --name "$DEPLOY_PROJECT" --environment file://environment.json > /dev/null
+                    answer image_set
+                  fi
+
+  # The deploy's build: change sets with the deploy role, the code's upload, secrets, and the work after deployment
+  BuildRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: codebuild.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: build
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: codecommit:GitPull
+                Resource: !GetAtt Repository.Arn
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub "${Artifacts.Arn}/*"
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Effect: Allow
+                Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability]
+                Resource: !Sub
+                  - arn:aws:ecr:${AWS::Region}:${AWS::AccountId}:repository/${Name}
+                  - Name: !Select [1, !Split ["/", !Ref ImageRepository]]
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt BuildLogs.Arn
+              # The application's stacks, here and in us-east-1, only ever changed by the deploy role
+              - Effect: Allow
+                Action:
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:ListStackResources
+                  - cloudformation:DescribeChangeSet
+                  - cloudformation:ExecuteChangeSet
+                  - cloudformation:DeleteChangeSet
+                Resource:
+                  - !Sub arn:aws:cloudformation:*:${AWS::AccountId}:stack/${Application}/*
+                  - !Sub arn:aws:cloudformation:*:${AWS::AccountId}:stack/${Application}-*/*
+              - Effect: Allow
+                Action: [cloudformation:CreateChangeSet, cloudformation:DeleteStack]
+                Resource:
+                  - !Sub arn:aws:cloudformation:*:${AWS::AccountId}:stack/${Application}/*
+                  - !Sub arn:aws:cloudformation:*:${AWS::AccountId}:stack/${Application}-*/*
+                Condition:
+                  StringEquals: { cloudformation:RoleArn: !GetAtt DeployRole.Arn }
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: !GetAtt DeployRole.Arn
+                Condition:
+                  StringEquals: { iam:PassedToService: cloudformation.amazonaws.com }
+              # The code's upload, large templates, and the front end's files
+              - Effect: Allow
+                Action: [s3:PutObject, s3:GetObject, s3:DeleteObject, s3:AbortMultipartUpload]
+                Resource: !Sub "arn:aws:s3:::${Application}-*/*"
+              - Effect: Allow
+                Action: [s3:ListBucket, s3:ListBucketVersions, s3:PutBucketCORS]
+                Resource: !Sub "arn:aws:s3:::${Application}-*"
+              # Secrets, under OfficeCloud's path
+              - Effect: Allow
+                Action: [ssm:GetParameter, ssm:PutParameter]
+                Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/officecloud/*
+              # The work after deployment: sign in and email
+              - Effect: Allow
+                Action:
+                  - cognito-idp:SetUserPoolMfaConfig
+                  - cognito-idp:UpdateIdentityProvider
+                  - cognito-idp:DescribeUserPoolClient
+                  - cognito-idp:ListUsersInGroup
+                Resource: !Sub arn:aws:cognito-idp:${AWS::Region}:${AWS::AccountId}:userpool/*
+              - Effect: Allow
+                Action: [ses:PutAccountSuppressionAttributes, ses:GetEmailIdentity, ses:CreateEmailIdentity]
+                Resource: "*"
+              # Never the operations stack or its bucket
+              - Effect: Deny
+                Action: "*"
+                Resource:
+                  - !Sub arn:aws:cloudformation:*:${AWS::AccountId}:stack/${Application}-operations/*
+                  - !Sub "arn:aws:s3:::${Application}-operations-*"
+                  - !Sub "arn:aws:s3:::${Application}-operations-*/*"
+
+  Deploy:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      Name: !Sub ${Application}-deploy
+      Description: Deploys the application with OfficeBuild
+      ServiceRole: !GetAtt BuildRole.Arn
+      Artifacts: { Type: CODEPIPELINE }
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: !Ref DeployImage
+        ImagePullCredentialsType: !If [PublicImages, CODEBUILD, SERVICE_ROLE]
+        EnvironmentVariables:
+          - { Name: DEPLOY_ROLE, Value: !GetAtt DeployRole.Arn }
+          - { Name: BOUNDARY, Value: !Ref Boundary }
+      LogsConfig:
+        CloudWatchLogs: { Status: ENABLED, GroupName: !Ref BuildLogs }
+      TimeoutInMinutes: 60
+      Source:
+        Type: CODEPIPELINE
+        BuildSpec: |
+          version: 0.2
+          phases:
+            build:
+              commands:
+                - mvn -B install -DskipTests
+                - mvn -B -pl app net.officefloor.build:officebuild-maven-plugin:deploy -Dofficebuild.deployRole=$DEPLOY_ROLE -Dofficebuild.permissionsBoundary=$BOUNDARY
+
+  PipelineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: codepipeline.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: pipeline
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - codecommit:GetBranch
+                  - codecommit:GetCommit
+                  - codecommit:GetRepository
+                  - codecommit:UploadArchive
+                  - codecommit:GetUploadArchiveStatus
+                  - codecommit:CancelUploadArchive
+                Resource: !GetAtt Repository.Arn
+              - Effect: Allow
+                Action: [s3:GetObject, s3:PutObject, s3:GetObjectVersion, s3:GetBucketVersioning, s3:GetBucketLocation]
+                Resource: [!GetAtt Artifacts.Arn, !Sub "${Artifacts.Arn}/*"]
+              - Effect: Allow
+                Action: [codebuild:StartBuild, codebuild:BatchGetBuilds]
+                Resource: [!GetAtt CheckVersion.Arn, !GetAtt Deploy.Arn]
+
+  Pipeline:
+    Type: AWS::CodePipeline::Pipeline
+    Properties:
+      Name: !Ref Application
+      PipelineType: V2
+      ExecutionMode: QUEUED
+      RoleArn: !GetAtt PipelineRole.Arn
+      ArtifactStore: { Type: S3, Location: !Ref Artifacts }
+      Stages:
+        - Name: Source
+          Actions:
+            - Name: Source
+              ActionTypeId: { Category: Source, Owner: AWS, Provider: CodeCommit, Version: "1" }
+              Configuration:
+                RepositoryName: !GetAtt Repository.Name
+                BranchName: main
+                PollForSourceChanges: false
+                OutputArtifactFormat: CODEBUILD_CLONE_REF
+              OutputArtifacts: [{ Name: Source }]
+        - Name: CheckVersion
+          Actions:
+            - Name: CheckVersion
+              ActionTypeId: { Category: Build, Owner: AWS, Provider: CodeBuild, Version: "1" }
+              Configuration: { ProjectName: !Ref CheckVersion }
+              InputArtifacts: [{ Name: Source }]
+        - Name: Deploy
+          Actions:
+            - Name: Deploy
+              ActionTypeId: { Category: Build, Owner: AWS, Provider: CodeBuild, Version: "1" }
+              Configuration: { ProjectName: !Ref Deploy }
+              InputArtifacts: [{ Name: Source }]
+
+  TriggerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: events.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: start
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: codepipeline:StartPipelineExecution
+                Resource: !Sub arn:aws:codepipeline:${AWS::Region}:${AWS::AccountId}:${Pipeline}
+
+  # main moving starts the pipeline
+  Trigger:
+    Type: AWS::Events::Rule
+    Properties:
+      EventPattern:
+        source: [aws.codecommit]
+        detail-type: [CodeCommit Repository State Change]
+        resources: [!GetAtt Repository.Arn]
+        detail:
+          event: [referenceCreated, referenceUpdated]
+          referenceType: [branch]
+          referenceName: [main]
+      Targets:
+        - Id: pipeline
+          Arn: !Sub arn:aws:codepipeline:${AWS::Region}:${AWS::AccountId}:${Pipeline}
+          RoleArn: !GetAtt TriggerRole.Arn
+
+  # What the person's sign in takes day to day, for an hour at most
+  NarrowRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: !Sub What OfficeAssistant does day to day for ${Application}, kept by OfficeBuild
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { AWS: !Sub "arn:aws:iam::${AWS::AccountId}:root" }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: narrow
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [codecommit:GitPull, codecommit:GitPush, codecommit:GetBranch, codecommit:GetRepository]
+                Resource: !GetAtt Repository.Arn
+              - Effect: Allow
+                Action: cloudformation:DescribeStacks
+                Resource:
+                  - !Sub arn:aws:cloudformation:*:${AWS::AccountId}:stack/${Application}/*
+                  - !Sub arn:aws:cloudformation:*:${AWS::AccountId}:stack/${Application}-*/*
+              - Effect: Allow
+                Action: [codepipeline:GetPipelineState, codepipeline:GetPipelineExecution, codepipeline:ListPipelineExecutions, codepipeline:ListActionExecutions]
+                Resource: !Sub arn:aws:codepipeline:${AWS::Region}:${AWS::AccountId}:${Pipeline}
+              - Effect: Allow
+                Action: codebuild:BatchGetBuilds
+                Resource: [!GetAtt CheckVersion.Arn, !GetAtt Deploy.Arn]
+              - Effect: Allow
+                Action: logs:GetLogEvents
+                Resource: !Sub "${BuildLogs.Arn}"
+
+Outputs:
+  Version:
+    Description: Version of the operations stack, raised by OfficeBuild as it changes
+    Value: "1"
+  CloneUrlHttp:
+    Value: !GetAtt Repository.CloneUrlHttp
+  Pipeline:
+    Value: !Ref Pipeline
+  DeployRole:
+    Value: !GetAtt DeployRole.Arn
+  Boundary:
+    Value: !Ref Boundary
+  NarrowRole:
+    Value: !GetAtt NarrowRole.Arn

@@ -97,6 +97,13 @@ public class DeployMojo extends AbstractMojo {
 	String deployRole;
 
 	/**
+	 * ARN of the permissions boundary every role the application's stacks make
+	 * carries, as the release pipeline's build gives. None when not given.
+	 */
+	@Parameter(property = "officebuild.permissionsBoundary")
+	String permissionsBoundary;
+
+	/**
 	 * Port of AWS Emulator to use in place of AWS, started if not running, such
 	 * as to try going live end to end. AWS when not given.
 	 */
@@ -158,6 +165,7 @@ public class DeployMojo extends AbstractMojo {
 		configuration.answers(new Answers(this.environmentVariables, this.interactive, getLog()));
 		configuration.progress(getLog()::info);
 		configuration.deployRole(this.deployRole);
+		configuration.permissionsBoundary(this.permissionsBoundary);
 
 		// Deploy, finding the work after deployment in the modules the application uses
 		Deployer.Result result;

@@ -46,6 +46,15 @@ import software.amazon.awssdk.services.cloudformation.model.Output;
 import software.amazon.awssdk.services.cloudformation.model.Parameter;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.cloudformation.model.StackResourceSummary;
+import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
+import software.amazon.awssdk.services.cloudwatchlogs.model.OutputLogEvent;
+import software.amazon.awssdk.services.codebuild.CodeBuildClient;
+import software.amazon.awssdk.services.codebuild.model.Build;
+import software.amazon.awssdk.services.codebuild.model.LogsLocation;
+import software.amazon.awssdk.services.codepipeline.CodePipelineClient;
+import software.amazon.awssdk.services.codepipeline.model.ActionExecutionDetail;
+import software.amazon.awssdk.services.codepipeline.model.ActionExecutionStatus;
+import software.amazon.awssdk.services.codepipeline.model.PipelineExecutionSummary;
 import software.amazon.awssdk.services.dsql.DsqlClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.CompletedPart;
@@ -55,6 +64,9 @@ import software.amazon.awssdk.services.s3.model.ObjectIdentifier;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.ParameterNotFoundException;
 import software.amazon.awssdk.services.ssm.model.ParameterType;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * <p>
@@ -105,6 +117,8 @@ public class Deployer {
 		};
 
 		private String deployRole = null;
+
+		private String permissionsBoundary = null;
 
 		private Duration pollInterval = Duration.ofSeconds(5);
 
@@ -192,6 +206,21 @@ public class Deployer {
 		 */
 		public Configuration deployRole(String deployRole) {
 			this.deployRole = ((deployRole == null) || deployRole.isBlank()) ? null : deployRole;
+			return this;
+		}
+
+		/**
+		 * Gives the permissions boundary every role the application's stacks make
+		 * carries, so a role can never do more than it allows, as the release
+		 * pipeline's build does. No boundary when not given.
+		 *
+		 * @param permissionsBoundary ARN of the managed policy, or
+		 *                            <code>null</code> for none.
+		 * @return <code>this</code>.
+		 */
+		public Configuration permissionsBoundary(String permissionsBoundary) {
+			this.permissionsBoundary = ((permissionsBoundary == null) || permissionsBoundary.isBlank()) ? null
+					: permissionsBoundary;
 			return this;
 		}
 
@@ -349,9 +378,9 @@ public class Deployer {
 		template.put("Resources", Map.of("Repository", repository));
 		template.put("Outputs", Map.of(REPOSITORY_OUTPUT,
 				Map.of("Value", Map.of("Fn::GetAtt", List.of("Repository", "CloneUrlHttp")))));
-		String body = new tools.jackson.databind.ObjectMapper().writeValueAsString(template);
+		String body = new ObjectMapper().writeValueAsString(template);
 		Map<String, String> outputs = this.deployStack(this.configuration.region,
-				repositoryStackName(this.configuration.application), body, Map.of(), null);
+				repositoryStackName(this.configuration.application), body, Map.of(), null, null);
 		return URI.create(outputs.get(REPOSITORY_OUTPUT));
 	}
 
@@ -365,11 +394,166 @@ public class Deployer {
 	 * @throws Exception If fails to make the repository or run Git.
 	 */
 	public CodePush.Result push(Path folder, String branch) throws Exception {
-		URI repository = this.ensureRepository();
+		// The operations stack's repository once made. Until OfficeAssistant makes it
+		// at going live, in step 14.4, the repository's own stack
+		String operations = this.existingOutputs(this.configuration.region,
+				Operations.stackName(this.configuration.application)).get(Operations.REPOSITORY_OUTPUT);
+		URI repository = (operations != null) ? URI.create(operations) : this.ensureRepository();
 		this.configuration.progress.accept("Pushing " + branch + " of " + this.configuration.application);
 		return CodePush.push(folder, branch, repository, this.configuration.region,
 				this.configuration.access.getCredentials().resolveCredentials(),
 				this.configuration.access.getCertificate().orElse(null));
+	}
+
+	/*
+	 * ============================ Operations ==============================
+	 */
+
+	/**
+	 * Obtains how the operations stack stands against this OfficeBuild.
+	 *
+	 * @return {@link Operations.Status}.
+	 */
+	public Operations.Status operationsStatus() {
+		Map<String, String> outputs = this.operationsOutputs();
+		return Operations.Status.of(outputs.isEmpty() ? null : outputs.get(Operations.VERSION_OUTPUT));
+	}
+
+	/**
+	 * Obtains the outputs of the operations stack, such as the deploy role and
+	 * the boundary.
+	 *
+	 * @return Outputs, empty if there is no operations stack.
+	 */
+	public Map<String, String> operationsOutputs() {
+		return this.existingOutputs(this.configuration.region, Operations.stackName(this.configuration.application));
+	}
+
+	/**
+	 * Makes the operations stack, or upgrades an older one. Needs the full
+	 * rights of the person's sign in. One made by a newer OfficeBuild is never
+	 * changed.
+	 *
+	 * @param officebuildVersion Version of OfficeBuild the application names, so
+	 *                           the deploy project starts on its image.
+	 * @param imageRepository    Repository of the build images, or
+	 *                           <code>null</code> for {@link Operations#IMAGE_REPOSITORY}.
+	 * @return Outputs of the operations stack.
+	 * @throws Exception If fails to make or upgrade it.
+	 */
+	public Map<String, String> ensureOperations(String officebuildVersion, String imageRepository)
+			throws Exception {
+		String name = Operations.stackName(this.configuration.application);
+		Operations.Status status = this.operationsStatus();
+		if (status == Operations.Status.current) {
+			this.configuration.progress.accept(name + " is current");
+			return this.operationsOutputs();
+		} else if (status == Operations.Status.newer) {
+			throw new IllegalStateException(name + " was made by a newer OfficeBuild, so is left as it is");
+		}
+		String images = ((imageRepository == null) || imageRepository.isBlank()) ? Operations.IMAGE_REPOSITORY
+				: imageRepository;
+
+		// An upgrade keeps the image Check version last set
+		String deployImage = images + ":" + officebuildVersion;
+		if (status == Operations.Status.older) {
+			try (CodeBuildClient codeBuild = this.client(CodeBuildClient.builder(), this.configuration.region)) {
+				List<software.amazon.awssdk.services.codebuild.model.Project> projects = codeBuild
+						.batchGetProjects((request) -> request.names(this.configuration.application + "-deploy"))
+						.projects();
+				if (!projects.isEmpty()) {
+					deployImage = projects.get(0).environment().image();
+				}
+			}
+		}
+
+		// Made with the person's own rights, never the deploy role
+		return this.deployStack(this.configuration.region, name, Operations.template(),
+				Map.of("Application", this.configuration.application, "ImageRepository", images, "DeployImage",
+						deployImage),
+				null, null);
+	}
+
+	/**
+	 * Obtains how the pipeline's latest run went.
+	 *
+	 * @return {@link Operations.Run}.
+	 */
+	public Operations.Run latestRun() {
+		String pipeline = this.operationsOutputs().get(Operations.PIPELINE_OUTPUT);
+		if (pipeline == null) {
+			return Operations.Run.none;
+		}
+		try (CodePipelineClient codePipeline = this.client(CodePipelineClient.builder(),
+				this.configuration.region)) {
+			List<PipelineExecutionSummary> runs = codePipeline
+					.listPipelineExecutions((request) -> request.pipelineName(pipeline).maxResults(1))
+					.pipelineExecutionSummaries();
+			if (runs.isEmpty()) {
+				return Operations.Run.none;
+			}
+			PipelineExecutionSummary run = runs.get(0);
+			switch (run.status()) {
+			case IN_PROGRESS:
+			case STOPPING:
+				return Operations.Run.running;
+			case SUCCEEDED:
+				return Operations.Run.succeeded;
+			case FAILED:
+				break;
+			default:
+				return Operations.Run.failed;
+			}
+
+			// Which action failed, and for Check version, why
+			for (ActionExecutionDetail action : codePipeline
+					.listActionExecutions((request) -> request.pipelineName(pipeline)
+							.filter((filter) -> filter.pipelineExecutionId(run.pipelineExecutionId())))
+					.actionExecutionDetails()) {
+				if (action.status() != ActionExecutionStatus.FAILED) {
+					continue;
+				}
+				if ("Deploy".equals(action.actionName())) {
+					return Operations.Run.deploy_failed;
+				}
+				if ("CheckVersion".equals(action.actionName())) {
+					String build = (action.output() == null) || (action.output().executionResult() == null) ? null
+							: action.output().executionResult().externalExecutionId();
+					return "image_not_found".equals(this.checkVersionStatus(build)) ? Operations.Run.image_not_found
+							: Operations.Run.failed;
+				}
+			}
+			return Operations.Run.failed;
+		}
+	}
+
+	/**
+	 * Reads the status Check version wrote in its build's log.
+	 *
+	 * @param buildId Id of Check version's build.
+	 * @return Status, or <code>null</code> if not found.
+	 */
+	private String checkVersionStatus(String buildId) {
+		if (buildId == null) {
+			return null;
+		}
+		try (CodeBuildClient codeBuild = this.client(CodeBuildClient.builder(), this.configuration.region);
+				CloudWatchLogsClient logs = this.client(CloudWatchLogsClient.builder(), this.configuration.region)) {
+			List<Build> builds = codeBuild.batchGetBuilds((request) -> request.ids(buildId)).builds();
+			if (builds.isEmpty() || (builds.get(0).logs() == null) || (builds.get(0).logs().streamName() == null)) {
+				return null;
+			}
+			LogsLocation location = builds.get(0).logs();
+			String status = null;
+			for (OutputLogEvent event : logs.getLogEvents((request) -> request.logGroupName(location.groupName())
+					.logStreamName(location.streamName()).startFromHead(true)).events()) {
+				String found = Operations.checkVersionStatus(event.message());
+				if (found != null) {
+					status = found;
+				}
+			}
+			return status;
+		}
 	}
 
 	/*
@@ -437,6 +621,9 @@ public class Deployer {
 				templateBody = local.templateBody;
 				stackParameters.retainAll(local.parameters);
 				used = local.parameters;
+			}
+			if (this.configuration.permissionsBoundary != null) {
+				templateBody = withBoundary(templateBody, this.configuration.permissionsBoundary);
 			}
 			stackNames.put(stack.key, name);
 			Map<String, String> given = new LinkedHashMap<>();
@@ -972,7 +1159,7 @@ public class Deployer {
 		template.put("Description", "Code uploaded for " + this.configuration.application + " by OfficeBuild");
 		template.put("Resources", Map.of("CodeBucket", bucket, "CodeBucketPolicy", policy));
 		template.put("Outputs", Map.of(CODE_BUCKET_OUTPUT, Map.of("Value", Map.of("Ref", "CodeBucket"))));
-		String body = new tools.jackson.databind.ObjectMapper().writeValueAsString(template);
+		String body = new ObjectMapper().writeValueAsString(template);
 		Map<String, String> outputs = this.deployStack(this.configuration.region,
 				codeStackName(this.configuration.application), body, Map.of(), null);
 		return outputs.get(CODE_BUCKET_OUTPUT);
@@ -1084,12 +1271,50 @@ public class Deployer {
 	}
 
 	/**
+	 * Gives every role of a template the permissions boundary.
+	 *
+	 * @param templateBody Template.
+	 * @param boundary     ARN of the managed policy.
+	 * @return Template, each role carrying the boundary.
+	 */
+	static String withBoundary(String templateBody, String boundary) {
+		ObjectMapper mapper = new ObjectMapper();
+		ObjectNode template = (ObjectNode) mapper.readTree(templateBody);
+		boolean changed = false;
+		for (JsonNode resource : template.path("Resources")) {
+			if ("AWS::IAM::Role".equals(resource.path("Type").asString())) {
+				JsonNode properties = resource.path("Properties");
+				if (properties.isObject()) {
+					((ObjectNode) properties).put("PermissionsBoundary", boundary);
+				} else {
+					((ObjectNode) resource).putObject("Properties")
+							.put("PermissionsBoundary", boundary);
+				}
+				changed = true;
+			}
+		}
+		return changed ? mapper.writeValueAsString(template) : templateBody;
+	}
+
+	/**
 	 * Deploys a stack through a change set.
 	 *
 	 * @return Outputs of the stack.
 	 */
 	private Map<String, String> deployStack(Region region, String name, String templateBody,
 			Map<String, String> parameters, String codeBucket) throws Exception {
+		return this.deployStack(region, name, templateBody, parameters, codeBucket, this.configuration.deployRole);
+	}
+
+	/**
+	 * Deploys a stack through a change set, made with the role given.
+	 *
+	 * @param role ARN of the role CloudFormation takes, or <code>null</code> for
+	 *             the caller's own rights.
+	 * @return Outputs of the stack.
+	 */
+	private Map<String, String> deployStack(Region region, String name, String templateBody,
+			Map<String, String> parameters, String codeBucket, String role) throws Exception {
 		try (CloudFormationClient cloudFormation = this.client(CloudFormationClient.builder(), region)) {
 
 			// A stack that failed to be created cannot be updated, so starts again
@@ -1101,7 +1326,7 @@ public class Deployer {
 			if ((existing != null) && List.of("ROLLBACK_COMPLETE", "ROLLBACK_FAILED", "DELETE_FAILED")
 					.contains(existing.stackStatusAsString())) {
 				this.configuration.progress.accept("Removing " + name + ", which failed to be created");
-				cloudFormation.deleteStack((request) -> request.stackName(name).roleARN(this.configuration.deployRole));
+				cloudFormation.deleteStack((request) -> request.stackName(name).roleARN(role));
 				this.awaitDeleted(cloudFormation, name);
 				existing = null;
 			}
@@ -1130,7 +1355,7 @@ public class Deployer {
 			cloudFormation.createChangeSet((request) -> {
 				request.stackName(name).changeSetName(changeSetName).changeSetType(type).parameters(given)
 						.capabilities(Capability.CAPABILITY_IAM, Capability.CAPABILITY_NAMED_IAM)
-						.roleARN(this.configuration.deployRole);
+						.roleARN(role);
 				if (url != null) {
 					request.templateURL(url);
 				} else {
