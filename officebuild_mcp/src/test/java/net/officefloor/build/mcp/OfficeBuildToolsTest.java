@@ -383,6 +383,56 @@ public class OfficeBuildToolsTest {
 	}
 
 	@Test
+	public void operationsAnswered() throws Exception {
+		RecordedMaven maven = new RecordedMaven().answer(0, "[INFO] OFFICEBUILD_OPERATIONS {\"status\":\"current\","
+				+ "\"narrow_role\":\"arn:aws:iam::000000000000:role/narrow\",\"run\":\"running\",\"action\":\"Deploy\"}");
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords)
+				.operations("narrow", Map.of("officebuild.commit", "abc"), this.progress::add);
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals("running", outcome.getDetails().get("run"));
+		assertEquals("Deploy", outcome.getDetails().get("action"));
+		assertTrue(maven.arguments.get(0).contains(OfficeBuildTools.PLUGIN + ":operations"), maven.arguments.toString());
+		assertTrue(maven.arguments.get(0).contains("-Dofficebuild.commit=abc"), maven.arguments.toString());
+
+		// A newer operations stack is never changed
+		outcome = new OfficeBuildTools(this.folder, new RecordedMaven().answer(1, "[INFO] OFFICEBUILD_OPERATIONS "
+				+ "{\"status\":\"newer\",\"message\":\"shop-operations was made by a newer OfficeBuild\"}"),
+				this.passwords).operations(null, Map.of("officebuild.setUp", "true"), this.progress::add);
+		assertFalse(outcome.isSuccess());
+		assertEquals("newer", outcome.getDetails().get("status"));
+	}
+
+	@Test
+	public void fetchAnswered() throws Exception {
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, new RecordedMaven().answer(0,
+				"[INFO] OFFICEBUILD_FETCH {\"status\":\"not_found\",\"ref\":\"refs/remotes/codecommit/main\"}"),
+				this.passwords).fetch(null, Map.of(), this.progress::add);
+		assertTrue(outcome.isSuccess(), "Nothing kept yet is not a failure");
+		assertEquals("not_found", outcome.getDetails().get("status"));
+		outcome = new OfficeBuildTools(this.folder, new RecordedMaven().answer(1,
+				"[INFO] OFFICEBUILD_FETCH {\"status\":\"not_set_up\",\"message\":\"shop has no operations stack\"}"),
+				this.passwords).fetch(null, Map.of(), this.progress::add);
+		assertFalse(outcome.isSuccess());
+		assertEquals("not_set_up", outcome.getDetails().get("status"));
+	}
+
+	@Test
+	public void deployedAnswered() throws Exception {
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, new RecordedMaven().answer(0,
+				"[INFO] OFFICEBUILD_DEPLOYED {\"status\":\"deployed\",\"address\":\"https://shop.example.com\","
+						+ "\"unanswered\":[\"administrator.password\"]}"),
+				this.passwords).deployed(null, Map.of(), this.progress::add);
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals("https://shop.example.com", outcome.getDetails().get("address"));
+		assertEquals(List.of("administrator.password"), outcome.getDetails().get("unanswered"));
+
+		// No answer, as Maven failed before it
+		outcome = new OfficeBuildTools(this.folder, new RecordedMaven().answer(1, "[ERROR] No plugin"), this.passwords)
+				.deployed(null, Map.of(), this.progress::add);
+		assertEquals("failed", outcome.getDetails().get("status"));
+	}
+
+	@Test
 	public void listComponents() throws Exception {
 		RecordedMaven maven = new RecordedMaven().answer(0, "[INFO] OFFICEBUILD_CATALOGUE {\"status\":\"listed\","
 				+ "\"components\":[{\"name\":\"hosting\",\"used\":\"direct\"}]}");

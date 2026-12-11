@@ -30,9 +30,21 @@ import tools.jackson.databind.ObjectMapper;
  * <code>succeeded</code>, <code>image_not_found</code>,
  * <code>deploy_failed</code> or <code>failed</code>. Setting up adds
  * <code>set_up</code>, <code>made</code>, <code>upgraded</code> or
- * <code>unchanged</code>. A failure is <code>not_connected</code> when there is
- * no AWS sign in, <code>newer</code> when a newer OfficeBuild made it, or
- * <code>failed</code>, with its <code>message</code>.
+ * <code>unchanged</code>. Once made, <code>narrow_role</code> names the role
+ * the person's sign in takes day to day.
+ * <p>
+ * Given <code>officebuild.commit</code>, the run is the latest of that commit,
+ * <code>none</code> until the pipeline starts it, with the <code>action</code>
+ * running, <code>CheckVersion</code> or <code>Deploy</code>. Given
+ * <code>officebuild.startRun</code>, a run is started first, deploying
+ * <code>main</code> as it now is, adding <code>started</code>.
+ * <code>officebuild.pipelineEndpoint</code> names a stand in for CodePipeline,
+ * as AWS Emulator can not run the pipeline's builds.
+ * <p>
+ * A failure is <code>not_connected</code> when there is no AWS sign in,
+ * <code>newer</code> when a newer OfficeBuild made it, <code>not_set_up</code>
+ * when starting a run with no operations stack, or <code>failed</code>, with its
+ * <code>message</code>.
  *
  * @author Daniel Sagenschneider
  */
@@ -89,6 +101,25 @@ public class OperationsMojo extends AbstractMojo {
 	String imageRepository;
 
 	/**
+	 * Commit whose run is answered, rather than the latest run.
+	 */
+	@Parameter(property = "officebuild.commit")
+	String commit;
+
+	/**
+	 * Whether to start a run, deploying <code>main</code> as it now is.
+	 */
+	@Parameter(property = "officebuild.startRun", defaultValue = "false")
+	boolean startRun;
+
+	/**
+	 * Address of a stand in for CodePipeline, where AWS Emulator can not run
+	 * the pipeline.
+	 */
+	@Parameter(property = "officebuild.pipelineEndpoint")
+	String pipelineEndpoint;
+
+	/**
 	 * Directory of the project.
 	 */
 	@Parameter(defaultValue = "${project.basedir}", readonly = true)
@@ -108,7 +139,9 @@ public class OperationsMojo extends AbstractMojo {
 		Deployer deployer;
 		try {
 			deployer = new Deployer(new Deployer.Configuration(this.baseDirectory.toPath(), this.application,
-					Region.of(this.region), access).progress(getLog()::info));
+					Region.of(this.region), access).progress(getLog()::info)
+					.pipelineEndpoint(((this.pipelineEndpoint == null) || this.pipelineEndpoint.isBlank()) ? null
+							: java.net.URI.create(this.pipelineEndpoint.strip())));
 		} catch (IllegalArgumentException ex) {
 			this.fail("failed", ex.getMessage());
 			return;
@@ -138,7 +171,25 @@ public class OperationsMojo extends AbstractMojo {
 				status = deployer.operationsStatus();
 			}
 			answer.put("status", status.name());
-			answer.put("run", deployer.latestRun().name());
+			if (status != Operations.Status.none) {
+				String narrowRole = deployer.operationsOutputs().get(Operations.NARROW_ROLE_OUTPUT);
+				if (narrowRole != null) {
+					answer.put("narrow_role", narrowRole);
+				}
+			}
+			if (this.startRun) {
+				if (status == Operations.Status.none) {
+					this.fail("not_set_up", Operations.stackName(this.application)
+							+ " is not made, so there is no pipeline to run. Set it up first");
+				}
+				deployer.startRun();
+				answer.put("started", true);
+			}
+			Operations.Progress progress = deployer.run(this.commit);
+			answer.put("run", progress.run().name());
+			if (progress.action() != null) {
+				answer.put("action", progress.action());
+			}
 		} catch (MojoFailureException ex) {
 			throw ex;
 		} catch (Exception ex) {

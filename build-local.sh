@@ -11,3 +11,5 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 mvn -B -f bom/pom.xml install -DskipTests
+# The release pipeline's build image, which the end to end tests deploy with
+build-image/build.sh

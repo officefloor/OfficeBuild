@@ -282,9 +282,6 @@ public class DeployerTest {
 			assertTrue(progress.contains("Code of app already uploaded"), progress.toString());
 			assertEquals("none", seen.get("answer"), "Already deployed, so not asked");
 
-			// The code's repository, apart from the application
-			deployer.ensureRepository();
-
 		} finally {
 			deployer.destroy();
 		}
@@ -298,7 +295,6 @@ public class DeployerTest {
 			for (String name : new String[] { "deployer-test", "deployer-test-edgefirst", "deployer-test-code" }) {
 				assertFalse(stacks.contains(name), name + " removed");
 			}
-			assertTrue(stacks.contains("deployer-test-repository"), "Code kept: " + stacks);
 		}
 		try (SsmClient ssm = emulator.client(SsmClient.builder())) {
 			for (String name : new String[] { "generated", "provided", "after" }) {
@@ -423,7 +419,7 @@ public class DeployerTest {
 	}
 
 	@UsesAwsEmulatorTest
-	public void pushesToItsOwnRepository(@TempDir Path directory) throws Exception {
+	public void pushesAndFetchesWithTheOperationsRepository(@TempDir Path directory) throws Exception {
 		List<String> progress = new ArrayList<>();
 		Deployer deployer = new Deployer(new Deployer.Configuration(directory, "push-test", Region.US_EAST_1,
 				emulatorAccess()).progress(progress::add).timing(Duration.ofMillis(100), Duration.ofMinutes(2)));
@@ -436,39 +432,46 @@ public class DeployerTest {
 		git(project, "add", "README.md");
 		git(project, "-c", "user.name=Person", "-c", "user.email=person@example.com", "commit", "-q", "-m", "First");
 
-		// Made, in its own stack, then pushed
-		CodePush.Result pushed = deployer.push(project, "main");
-		assertEquals(CodePush.Status.PUSHED, pushed.status(), pushed.output());
-		assertTrue(progress.contains("Creating push-test-repository"), progress.toString());
-		try (software.amazon.awssdk.services.codecommit.CodeCommitClient codeCommit = emulator
-				.client(software.amazon.awssdk.services.codecommit.CodeCommitClient.builder())) {
-			assertEquals(git(project, "rev-parse", "HEAD"), codeCommit
-					.getBranch((request) -> request.repositoryName("push-test").branchName("main")).branch()
-					.commitId());
-		}
+		// Nowhere to push or fetch until the operations stack is made
+		assertEquals(CodePush.Status.NOT_SET_UP, deployer.push(project, "main").status());
+		assertEquals(CodePush.Status.NOT_SET_UP, deployer.fetch(project, "main").status());
+		deployer.ensureOperations("1.0.0", "public.ecr.aws/officefloor/officebuild");
+		try {
 
-		// Signed with the session's keys, though AWS Emulator checks only the key, so
-		// the signature is checked by CodePushTest
+			// Pushed to the operations stack's repository
+			CodePush.Result pushed = deployer.push(project, "main");
+			assertEquals(CodePush.Status.PUSHED, pushed.status(), pushed.output());
+			try (software.amazon.awssdk.services.codecommit.CodeCommitClient codeCommit = emulator
+					.client(software.amazon.awssdk.services.codecommit.CodeCommitClient.builder())) {
+				assertEquals(git(project, "rev-parse", "HEAD"), codeCommit
+						.getBranch((request) -> request.repositoryName("push-test").branchName("main")).branch()
+						.commitId());
+			}
 
-		// Again, unchanged
-		progress.clear();
-		assertEquals(CodePush.Status.PUSHED, deployer.push(project, "main").status());
-		assertTrue(progress.contains("push-test-repository is unchanged"), progress.toString());
+			// Signed with the session's keys, though AWS Emulator checks only the key, so
+			// the signature is checked by CodePushTest
 
-		// Refused when the repository has what the branch has not
-		git(project, "-c", "user.name=Person", "-c", "user.email=person@example.com", "commit", "-q", "--amend",
-				"-m", "Changed");
-		assertEquals(CodePush.Status.REJECTED, deployer.push(project, "main").status());
+			// Fetched to another computer, as where it is kept
+			Path other = directory.resolve("other");
+			Files.createDirectories(other);
+			git(other, "init", "-q", "-b", "main");
+			CodePush.Result fetched = deployer.fetch(other, "main");
+			assertEquals(CodePush.Status.FETCHED, fetched.status(), fetched.output());
+			assertEquals(git(project, "rev-parse", "HEAD"),
+					git(other, "rev-parse", CodePush.FETCHED_PREFIX + "main"));
 
-		// Kept when its stack is removed
-		try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
-			cloudFormation.deleteStack((request) -> request.stackName("push-test-repository"));
-		}
-		Thread.sleep(2000);
-		try (software.amazon.awssdk.services.codecommit.CodeCommitClient codeCommit = emulator
-				.client(software.amazon.awssdk.services.codecommit.CodeCommitClient.builder())) {
-			assertEquals("push-test", codeCommit.getRepository((request) -> request.repositoryName("push-test"))
-					.repositoryMetadata().repositoryName());
+			// A branch not kept is not fetched
+			assertEquals(CodePush.Status.NOT_FOUND, deployer.fetch(other, "missing").status());
+
+			// Refused when the repository has what the branch has not
+			git(project, "-c", "user.name=Person", "-c", "user.email=person@example.com", "commit", "-q", "--amend",
+					"-m", "Changed");
+			assertEquals(CodePush.Status.REJECTED, deployer.push(project, "main").status());
+
+		} finally {
+			try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
+				cloudFormation.deleteStack((request) -> request.stackName(Operations.stackName("push-test")));
+			}
 		}
 	}
 

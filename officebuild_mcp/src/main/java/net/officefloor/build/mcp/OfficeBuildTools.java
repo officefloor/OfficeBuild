@@ -88,6 +88,21 @@ public class OfficeBuildTools {
 	static final String PUSH_ANSWER = "OFFICEBUILD_PUSH ";
 
 	/**
+	 * Start of the line answering the operations stack and its pipeline's run.
+	 */
+	static final String OPERATIONS_ANSWER = "OFFICEBUILD_OPERATIONS ";
+
+	/**
+	 * Start of the line answering a fetch.
+	 */
+	static final String FETCH_ANSWER = "OFFICEBUILD_FETCH ";
+
+	/**
+	 * Start of the line answering what is deployed.
+	 */
+	static final String DEPLOYED_ANSWER = "OFFICEBUILD_DEPLOYED ";
+
+	/**
 	 * Start of the answer's line of <code>officebuild:catalogue</code> and
 	 * <code>officebuild:add</code>, as
 	 * <code>AbstractCatalogueMojo.ANSWER_LINE</code>.
@@ -1373,6 +1388,94 @@ public class OfficeBuildTools {
 		Map<String, Object> details = new LinkedHashMap<>(answer);
 		return "pushed".equals(details.get(STATUS))
 				? new Outcome(true, "Pushed " + project.getApplication() + " to " + details.get("repository"), details)
+				: new Outcome(false, String.valueOf(details.get("message")), details);
+	}
+
+	/**
+	 * Reads the application's operations stack and its pipeline's run, and with
+	 * <code>officebuild.setUp</code> makes or upgrades it, starts a run with
+	 * <code>officebuild.startRun</code>, or follows a commit's run with
+	 * <code>officebuild.commit</code>, as <code>officebuild:operations</code>
+	 * answers.
+	 *
+	 * @param profile    AWS profile to sign in with, or <code>null</code>.
+	 * @param properties Build properties.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with the answer in its details.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome operations(String profile, Map<String, String> properties, Consumer<String> progress)
+			throws Exception {
+		return this.answered("operations", OPERATIONS_ANSWER, profile, properties, progress, (answer) -> !answer
+				.containsKey("message"), "Read the operations of ", "The operations of ");
+	}
+
+	/**
+	 * Fetches <code>main</code>, or <code>officebuild.branch</code>, from the
+	 * application's CodeCommit repository, as <code>officebuild:fetch</code>
+	 * answers.
+	 *
+	 * @param profile    AWS profile to sign in with, or <code>null</code>.
+	 * @param properties Build properties.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with the answer in its details.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome fetch(String profile, Map<String, String> properties, Consumer<String> progress)
+			throws Exception {
+		return this.answered("fetch", FETCH_ANSWER, profile, properties, progress,
+				(answer) -> "fetched".equals(answer.get(STATUS)) || "not_found".equals(answer.get(STATUS)),
+				"Fetched the code of ", "Fetching the code of ");
+	}
+
+	/**
+	 * Reads what is deployed of the application, as
+	 * <code>officebuild:deployed</code> answers.
+	 *
+	 * @param profile    AWS profile to sign in with, or <code>null</code>.
+	 * @param properties Build properties, such as <code>officebuild.asks</code>.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with the answer in its details.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome deployed(String profile, Map<String, String> properties, Consumer<String> progress)
+			throws Exception {
+		return this.answered("deployed", DEPLOYED_ANSWER, profile, properties, progress,
+				(answer) -> "deployed".equals(answer.get(STATUS)) || "not_deployed".equals(answer.get(STATUS)),
+				"Read what is deployed of ", "Reading what is deployed of ");
+	}
+
+	/**
+	 * Runs a goal answering one line of JSON.
+	 *
+	 * @param goal      Goal.
+	 * @param start     Start of its answer's line.
+	 * @param isSuccess Whether the answer is a success.
+	 * @param done      Start of the message when it succeeds.
+	 * @param failing   Start of the message when it gives no answer.
+	 */
+	private Outcome answered(String goal, String start, String profile, Map<String, String> properties,
+			Consumer<String> progress, java.util.function.Predicate<Map<String, Object>> isSuccess, String done,
+			String failing) throws Exception {
+		Project project = Project.find(this.folder);
+		List<String> arguments = new ArrayList<>(List.of("-B", "-pl", project.getModule(), PLUGIN + ":" + goal));
+		arguments.addAll(profile(profile));
+		arguments.addAll(properties(properties));
+		Run run = this.run(project, arguments, Map.of(), progress);
+		Map<String, Object> answer = null;
+		for (String line : run.lines) {
+			int index = line.indexOf(start);
+			if (index >= 0) {
+				@SuppressWarnings("unchecked")
+				Map<String, Object> read = mapper.readValue(line.substring(index + start.length()), Map.class);
+				answer = read;
+			}
+		}
+		if (answer == null) {
+			return status(run.failure(failing + project.getApplication() + " failed"), "failed");
+		}
+		Map<String, Object> details = new LinkedHashMap<>(answer);
+		return isSuccess.test(details) ? new Outcome(true, done + project.getApplication(), details)
 				: new Outcome(false, String.valueOf(details.get("message")), details);
 	}
 

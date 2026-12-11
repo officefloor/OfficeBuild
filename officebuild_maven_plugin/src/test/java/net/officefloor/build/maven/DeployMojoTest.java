@@ -136,17 +136,68 @@ public class DeployMojoTest {
 		git(base, "add", "README.md");
 		git(base, "-c", "user.name=Person", "-c", "user.email=person@example.com", "commit", "-q", "-m", "First");
 
+		// Nowhere to push until the operations stack is made
 		List<String> infos = new ArrayList<>();
-		assertDoesNotThrow(() -> push(base, emulatorAccess(), infos).execute());
-		assertEquals("OFFICEBUILD_PUSH {\"status\":\"pushed\",\"repository\":\"push-goal-test-repository\"}",
-				answer(infos));
-
-		// Refused when the repository has what the branch has not
-		git(base, "-c", "user.name=Person", "-c", "user.email=person@example.com", "commit", "-q", "--amend", "-m",
-				"Changed");
-		infos.clear();
 		assertThrows(MojoFailureException.class, () -> push(base, emulatorAccess(), infos).execute());
-		assertTrue(answer(infos).startsWith("OFFICEBUILD_PUSH {\"status\":\"rejected\""), answer(infos));
+		assertTrue(answer(infos).startsWith("OFFICEBUILD_PUSH {\"status\":\"not_set_up\""), answer(infos));
+
+		new net.officefloor.build.deployer.Deployer(new net.officefloor.build.deployer.Deployer.Configuration(base,
+				"push-goal-test", Region.US_EAST_1, emulatorAccess())).ensureOperations("1.0.0",
+						"public.ecr.aws/officefloor/officebuild");
+		try {
+			infos.clear();
+			assertDoesNotThrow(() -> push(base, emulatorAccess(), infos).execute());
+			assertEquals("OFFICEBUILD_PUSH {\"status\":\"pushed\",\"repository\":\"push-goal-test-operations\"}",
+					answer(infos));
+
+			// Fetched, as where it is kept, with a branch not kept found missing
+			infos.clear();
+			FetchMojo fetch = new FetchMojo();
+			fetch.baseDirectory = base.toFile();
+			fetch.application = "push-goal-test";
+			fetch.region = "us-east-1";
+			fetch.branch = "main";
+			fetch.access = emulatorAccess();
+			fetch.setLog(new SystemStreamLog() {
+				@Override
+				public void info(CharSequence content) {
+					infos.add(content.toString());
+				}
+			});
+			java.util.function.Supplier<String> fetched = () -> infos.stream()
+					.filter((info) -> info.startsWith(FetchMojo.ANSWER_LINE)).reduce((first, last) -> last)
+					.orElseThrow();
+			assertDoesNotThrow(() -> fetch.execute());
+			assertEquals("OFFICEBUILD_FETCH {\"status\":\"fetched\",\"ref\":\"refs/remotes/codecommit/main\"}",
+					fetched.get());
+			fetch.branch = "missing";
+			assertDoesNotThrow(() -> fetch.execute());
+			assertTrue(fetched.get().startsWith("OFFICEBUILD_FETCH {\"status\":\"not_found\""), fetched.get());
+
+			// Refused when the repository has what the branch has not
+			git(base, "-c", "user.name=Person", "-c", "user.email=person@example.com", "commit", "-q", "--amend",
+					"-m", "Changed");
+			infos.clear();
+			assertThrows(MojoFailureException.class, () -> push(base, emulatorAccess(), infos).execute());
+			assertTrue(answer(infos).startsWith("OFFICEBUILD_PUSH {\"status\":\"rejected\""), answer(infos));
+		} finally {
+			removeOperations("push-goal-test");
+		}
+	}
+
+	/**
+	 * Removes the operations stack, and its repository, which it keeps.
+	 */
+	private static void removeOperations(String application) throws Exception {
+		try (software.amazon.awssdk.services.cloudformation.CloudFormationClient cloudFormation = emulator
+				.client(software.amazon.awssdk.services.cloudformation.CloudFormationClient.builder())) {
+			cloudFormation.deleteStack((request) -> request.stackName(application + "-operations"));
+		}
+		Thread.sleep(2000);
+		try (software.amazon.awssdk.services.codecommit.CodeCommitClient codeCommit = emulator
+				.client(software.amazon.awssdk.services.codecommit.CodeCommitClient.builder())) {
+			codeCommit.deleteRepository((request) -> request.repositoryName(application));
+		}
 	}
 
 	@UsesAwsEmulatorTest
@@ -181,16 +232,20 @@ public class DeployMojoTest {
 			assertDoesNotThrow(() -> mojo.execute());
 			assertTrue(answer.get().startsWith("OFFICEBUILD_OPERATIONS {\"set_up\":\"unchanged\",\"status\":\"current\""),
 					answer.get());
+			assertTrue(answer.get().contains("\"narrow_role\":\"arn:aws:iam::000000000000:role/"), answer.get());
+
+			// A commit not yet run, then a run started
+			mojo.setUp = false;
+			mojo.commit = "0123456789abcdef0123456789abcdef01234567";
+			assertDoesNotThrow(() -> mojo.execute());
+			assertTrue(answer.get().endsWith("\"run\":\"none\"}"), answer.get());
+			mojo.commit = null;
+			mojo.startRun = true;
+			assertDoesNotThrow(() -> mojo.execute());
+			assertTrue(answer.get().contains("\"started\":true,\"run\":\""), answer.get());
+			assertFalse(answer.get().contains("\"run\":\"none\""), answer.get());
 		} finally {
-			try (software.amazon.awssdk.services.cloudformation.CloudFormationClient cloudFormation = emulator
-					.client(software.amazon.awssdk.services.cloudformation.CloudFormationClient.builder())) {
-				cloudFormation.deleteStack((request) -> request.stackName("operations-goal-test-operations"));
-			}
-			Thread.sleep(2000);
-			try (software.amazon.awssdk.services.codecommit.CodeCommitClient codeCommit = emulator
-					.client(software.amazon.awssdk.services.codecommit.CodeCommitClient.builder())) {
-				codeCommit.deleteRepository((request) -> request.repositoryName("operations-goal-test"));
-			}
+			removeOperations("operations-goal-test");
 		}
 	}
 
@@ -204,9 +259,8 @@ public class DeployMojoTest {
 		PushMojo mojo = push(base, null, infos);
 		mojo.application = "port-goal-test";
 		mojo.emulatorPort = emulator.getPort();
-		assertDoesNotThrow(() -> mojo.execute());
-		assertEquals("OFFICEBUILD_PUSH {\"status\":\"pushed\",\"repository\":\"port-goal-test-repository\"}",
-				answer(infos));
+		assertThrows(MojoFailureException.class, () -> mojo.execute());
+		assertTrue(answer(infos).startsWith("OFFICEBUILD_PUSH {\"status\":\"not_set_up\""), answer(infos));
 	}
 
 	@Test

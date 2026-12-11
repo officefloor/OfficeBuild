@@ -52,6 +52,7 @@ import software.amazon.awssdk.services.codebuild.CodeBuildClient;
 import software.amazon.awssdk.services.codebuild.model.Build;
 import software.amazon.awssdk.services.codebuild.model.LogsLocation;
 import software.amazon.awssdk.services.codepipeline.CodePipelineClient;
+import software.amazon.awssdk.services.codepipeline.CodePipelineClientBuilder;
 import software.amazon.awssdk.services.codepipeline.model.ActionExecutionDetail;
 import software.amazon.awssdk.services.codepipeline.model.ActionExecutionStatus;
 import software.amazon.awssdk.services.codepipeline.model.PipelineExecutionSummary;
@@ -90,8 +91,6 @@ public class Deployer {
 	 */
 	static final String CODE_BUCKET_OUTPUT = "CodeBucketName";
 
-	static final String REPOSITORY_OUTPUT = "CloneUrlHttp";
-
 	private static final SecureRandom RANDOM = new SecureRandom();
 
 	/**
@@ -119,6 +118,11 @@ public class Deployer {
 		private String deployRole = null;
 
 		private String permissionsBoundary = null;
+
+		/**
+		 * Address of CodePipeline, or <code>null</code> for AWS's.
+		 */
+		private URI pipelineEndpoint = null;
 
 		private Duration pollInterval = Duration.ofSeconds(5);
 
@@ -221,6 +225,18 @@ public class Deployer {
 		public Configuration permissionsBoundary(String permissionsBoundary) {
 			this.permissionsBoundary = ((permissionsBoundary == null) || permissionsBoundary.isBlank()) ? null
 					: permissionsBoundary;
+			return this;
+		}
+
+		/**
+		 * Gives the address of CodePipeline, for a stand in of the pipeline's run
+		 * where AWS Emulator can not run it, as its CodeBuild runs no image.
+		 *
+		 * @param pipelineEndpoint Address, or <code>null</code> for AWS's.
+		 * @return <code>this</code>.
+		 */
+		public Configuration pipelineEndpoint(URI pipelineEndpoint) {
+			this.pipelineEndpoint = pipelineEndpoint;
 			return this;
 		}
 
@@ -339,70 +355,62 @@ public class Deployer {
 		return application + "-code";
 	}
 
-	/**
-	 * Obtains the name of the stack holding the application's CodeCommit
-	 * repository. It is apart from the application's stacks, and
-	 * {@link #destroy()} never touches it, so removing the application never
-	 * removes its code.
-	 *
-	 * @param application Name of the application.
-	 * @return Name of the stack.
-	 */
-	public static String repositoryStackName(String application) {
-		return application + "-repository";
-	}
 
 	/*
 	 * ============================ Repository ==============================
 	 */
 
 	/**
-	 * Ensures the application's CodeCommit repository exists, named as the
-	 * application, in a stack of its own. The repository is kept even if its
-	 * stack is deleted or would replace it, as it holds the only copy of the code
-	 * kept in the cloud.
-	 *
-	 * @return Address to push to over HTTPS.
-	 * @throws Exception If fails to make it.
-	 */
-	public URI ensureRepository() throws Exception {
-		Map<String, Object> repository = new LinkedHashMap<>();
-		repository.put("Type", "AWS::CodeCommit::Repository");
-		repository.put("DeletionPolicy", "Retain");
-		repository.put("UpdateReplacePolicy", "Retain");
-		repository.put("Properties", Map.of("RepositoryName", this.configuration.application, "RepositoryDescription",
-				"Code of " + this.configuration.application + ", kept by OfficeBuild"));
-		Map<String, Object> template = new LinkedHashMap<>();
-		template.put("AWSTemplateFormatVersion", "2010-09-09");
-		template.put("Description", "Code of " + this.configuration.application + ", kept by OfficeBuild");
-		template.put("Resources", Map.of("Repository", repository));
-		template.put("Outputs", Map.of(REPOSITORY_OUTPUT,
-				Map.of("Value", Map.of("Fn::GetAtt", List.of("Repository", "CloneUrlHttp")))));
-		String body = new ObjectMapper().writeValueAsString(template);
-		Map<String, String> outputs = this.deployStack(this.configuration.region,
-				repositoryStackName(this.configuration.application), body, Map.of(), null, null);
-		return URI.create(outputs.get(REPOSITORY_OUTPUT));
-	}
-
-	/**
-	 * Pushes a branch to the application's CodeCommit repository, making the
-	 * repository first if need be.
+	 * Pushes a branch to the application's CodeCommit repository, in its
+	 * operations stack.
 	 *
 	 * @param folder Folder of the Git repository.
 	 * @param branch Branch to push.
-	 * @return {@link CodePush.Result}.
-	 * @throws Exception If fails to make the repository or run Git.
+	 * @return {@link CodePush.Result}, {@link CodePush.Status#NOT_SET_UP} if no
+	 *         operations stack.
+	 * @throws Exception If fails to run Git.
 	 */
 	public CodePush.Result push(Path folder, String branch) throws Exception {
-		// The operations stack's repository once made. Until OfficeAssistant makes it
-		// at going live, in step 14.4, the repository's own stack
-		String operations = this.existingOutputs(this.configuration.region,
-				Operations.stackName(this.configuration.application)).get(Operations.REPOSITORY_OUTPUT);
-		URI repository = (operations != null) ? URI.create(operations) : this.ensureRepository();
+		URI repository = this.operationsRepository();
+		if (repository == null) {
+			return new CodePush.Result(CodePush.Status.NOT_SET_UP, "");
+		}
 		this.configuration.progress.accept("Pushing " + branch + " of " + this.configuration.application);
 		return CodePush.push(folder, branch, repository, this.configuration.region,
 				this.configuration.access.getCredentials().resolveCredentials(),
 				this.configuration.access.getCertificate().orElse(null));
+	}
+
+	/**
+	 * Fetches a branch from the application's CodeCommit repository, into
+	 * {@link CodePush#FETCHED_PREFIX} and the branch's name, so whoever asked
+	 * decides how to take it in.
+	 *
+	 * @param folder Folder of the Git repository.
+	 * @param branch Branch to fetch.
+	 * @return {@link CodePush.Result}.
+	 * @throws Exception If fails to run Git.
+	 */
+	public CodePush.Result fetch(Path folder, String branch) throws Exception {
+		URI repository = this.operationsRepository();
+		if (repository == null) {
+			return new CodePush.Result(CodePush.Status.NOT_SET_UP, "");
+		}
+		this.configuration.progress.accept("Fetching " + branch + " of " + this.configuration.application);
+		return CodePush.fetch(folder, branch, repository, this.configuration.region,
+				this.configuration.access.getCredentials().resolveCredentials(),
+				this.configuration.access.getCertificate().orElse(null));
+	}
+
+	/**
+	 * Obtains the operations stack's repository.
+	 *
+	 * @return Address to push to over HTTPS, or <code>null</code> if no
+	 *         operations stack.
+	 */
+	private URI operationsRepository() {
+		String repository = this.operationsOutputs().get(Operations.REPOSITORY_OUTPUT);
+		return (repository == null) ? null : URI.create(repository);
 	}
 
 	/*
@@ -480,51 +488,112 @@ public class Deployer {
 	 * @return {@link Operations.Run}.
 	 */
 	public Operations.Run latestRun() {
+		return this.run(null).run();
+	}
+
+	/**
+	 * Obtains how the pipeline's latest run of a commit is going. A run started
+	 * again for the same commit is the latest.
+	 *
+	 * @param commit Commit, or <code>null</code> for the latest run of any.
+	 * @return {@link Operations.Progress}.
+	 */
+	public Operations.Progress run(String commit) {
 		String pipeline = this.operationsOutputs().get(Operations.PIPELINE_OUTPUT);
 		if (pipeline == null) {
-			return Operations.Run.none;
+			return new Operations.Progress(Operations.Run.none, null);
 		}
-		try (CodePipelineClient codePipeline = this.client(CodePipelineClient.builder(),
-				this.configuration.region)) {
-			List<PipelineExecutionSummary> runs = codePipeline
-					.listPipelineExecutions((request) -> request.pipelineName(pipeline).maxResults(1))
-					.pipelineExecutionSummaries();
-			if (runs.isEmpty()) {
-				return Operations.Run.none;
+		try (CodePipelineClient codePipeline = this.pipelineClient()) {
+			PipelineExecutionSummary run = null;
+			for (PipelineExecutionSummary candidate : codePipeline
+					.listPipelineExecutionsPaginator((request) -> request.pipelineName(pipeline).maxResults(20))
+					.pipelineExecutionSummaries()) {
+				if ((commit == null) || candidate.sourceRevisions().stream()
+						.anyMatch((revision) -> commit.equals(revision.revisionId()))) {
+					run = candidate; // newest first
+					break;
+				}
 			}
-			PipelineExecutionSummary run = runs.get(0);
+			if (run == null) {
+				return new Operations.Progress(Operations.Run.none, null);
+			}
+			String id = run.pipelineExecutionId();
 			switch (run.status()) {
 			case IN_PROGRESS:
 			case STOPPING:
-				return Operations.Run.running;
+				return new Operations.Progress(Operations.Run.running, this.runningAction(codePipeline, pipeline, id));
 			case SUCCEEDED:
-				return Operations.Run.succeeded;
+				return new Operations.Progress(Operations.Run.succeeded, null);
 			case FAILED:
 				break;
 			default:
-				return Operations.Run.failed;
+				return new Operations.Progress(Operations.Run.failed, null);
 			}
 
 			// Which action failed, and for Check version, why
 			for (ActionExecutionDetail action : codePipeline
 					.listActionExecutions((request) -> request.pipelineName(pipeline)
-							.filter((filter) -> filter.pipelineExecutionId(run.pipelineExecutionId())))
+							.filter((filter) -> filter.pipelineExecutionId(id)))
 					.actionExecutionDetails()) {
 				if (action.status() != ActionExecutionStatus.FAILED) {
 					continue;
 				}
-				if ("Deploy".equals(action.actionName())) {
-					return Operations.Run.deploy_failed;
+				if (Operations.DEPLOY_ACTION.equals(action.actionName())) {
+					return new Operations.Progress(Operations.Run.deploy_failed, null);
 				}
-				if ("CheckVersion".equals(action.actionName())) {
+				if (Operations.CHECK_VERSION_ACTION.equals(action.actionName())) {
 					String build = (action.output() == null) || (action.output().executionResult() == null) ? null
 							: action.output().executionResult().externalExecutionId();
-					return "image_not_found".equals(this.checkVersionStatus(build)) ? Operations.Run.image_not_found
-							: Operations.Run.failed;
+					return new Operations.Progress("image_not_found".equals(this.checkVersionStatus(build))
+							? Operations.Run.image_not_found
+							: Operations.Run.failed, null);
 				}
 			}
-			return Operations.Run.failed;
+			return new Operations.Progress(Operations.Run.failed, null);
 		}
+	}
+
+	/**
+	 * Obtains the action of a run under way.
+	 */
+	private String runningAction(CodePipelineClient codePipeline, String pipeline, String id) {
+		for (ActionExecutionDetail action : codePipeline.listActionExecutions(
+				(request) -> request.pipelineName(pipeline).filter((filter) -> filter.pipelineExecutionId(id)))
+				.actionExecutionDetails()) {
+			if (action.status() == ActionExecutionStatus.IN_PROGRESS) {
+				return action.actionName();
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Starts a run of the pipeline, deploying <code>main</code> as it now is,
+	 * such as to try again after a failed deploy.
+	 *
+	 * @return Id of the run, or <code>null</code> if no operations stack.
+	 */
+	public String startRun() {
+		String pipeline = this.operationsOutputs().get(Operations.PIPELINE_OUTPUT);
+		if (pipeline == null) {
+			return null;
+		}
+		try (CodePipelineClient codePipeline = this.pipelineClient()) {
+			this.configuration.progress.accept("Starting " + pipeline);
+			return codePipeline.startPipelineExecution((request) -> request.name(pipeline)).pipelineExecutionId();
+		}
+	}
+
+	/**
+	 * Obtains the client of CodePipeline, at its stand in if given.
+	 */
+	private CodePipelineClient pipelineClient() {
+		CodePipelineClientBuilder builder = this.configuration.access.configure(CodePipelineClient.builder(),
+				this.configuration.region);
+		if (this.configuration.pipelineEndpoint != null) {
+			builder.endpointOverride(this.configuration.pipelineEndpoint);
+		}
+		return builder.build();
 	}
 
 	/**
@@ -1056,6 +1125,49 @@ public class Deployer {
 	 */
 	private String address(Manifest manifest) {
 		return this.mainOutputs(manifest).get(FrontDoor.ADDRESS_OUTPUT);
+	}
+
+	/**
+	 * What is deployed of the application.
+	 *
+	 * @param isDeployed Whether deployed.
+	 * @param address    Address of the application, or <code>null</code> if
+	 *                   not deployed or it has none.
+	 * @param unanswered What the work after deployment would still ask, such
+	 *                   as <code>administrator.password</code>, or
+	 *                   <code>null</code> if not asked for.
+	 */
+	public static record Deployed(boolean isDeployed, String address, List<String> unanswered) {
+	}
+
+	/**
+	 * Obtains what is deployed of the application, as the pipeline deployed it,
+	 * so what deploying found is known on this computer too. Its work after
+	 * deployment is not run, only asked what it still needs, which may need
+	 * more rights than reading the stacks, such as Cognito's to read the users.
+	 *
+	 * @param isAsked Whether to find what the work after deployment would ask.
+	 * @return {@link Deployed}.
+	 * @throws Exception If fails to read.
+	 */
+	public Deployed deployed(boolean isAsked) throws Exception {
+		Manifest manifest = Manifest.read(this.configuration.deployment);
+		AfterDeploymentContext deployed = this.deployedContext(manifest);
+		if (deployed == null) {
+			return new Deployed(false, null, isAsked ? List.of() : null);
+		}
+		List<String> unanswered = null;
+		if (isAsked) {
+			unanswered = new ArrayList<>();
+			for (AfterDeploymentWork work : manifest.afterDeployments) {
+				for (AfterDeploymentAsk ask : work.getAsks(deployed)) {
+					if ((ask.getDefaultAnswer() == null) && !unanswered.contains(ask.getName())) {
+						unanswered.add(ask.getName());
+					}
+				}
+			}
+		}
+		return new Deployed(true, this.address(manifest), unanswered);
 	}
 
 	/**

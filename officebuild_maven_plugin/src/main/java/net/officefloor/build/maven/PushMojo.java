@@ -14,21 +14,23 @@ import org.apache.maven.plugins.annotations.Parameter;
 import net.officefloor.build.deployer.AwsAccess;
 import net.officefloor.build.deployer.CodePush;
 import net.officefloor.build.deployer.Deployer;
+import net.officefloor.build.deployer.Operations;
 import software.amazon.awssdk.regions.Region;
 import tools.jackson.databind.ObjectMapper;
 
 /**
  * <p>
- * Pushes a branch to the application's CodeCommit repository, making the
- * repository first if need be, in a stack of its own that removing the
- * application never touches. The push is signed from Java, so no AWS command
- * line is needed.
+ * Pushes a branch to the application's CodeCommit repository, in its
+ * operations stack, which removing the application never touches. Pushing
+ * <code>main</code> starts the release pipeline, which deploys it. The push is
+ * signed from Java, so no AWS command line is needed.
  * <p>
  * The answer is written as one line, <code>OFFICEBUILD_PUSH</code> followed by
- * its JSON: <code>pushed</code> with the <code>repository</code>, or a failure,
- * <code>not_connected</code> when there is no AWS sign in, <code>rejected</code>
- * when the repository has changes the branch has not, or <code>failed</code>,
- * with its <code>message</code>.
+ * its JSON: <code>pushed</code> with the <code>repository</code>'s stack, or a
+ * failure, <code>not_connected</code> when there is no AWS sign in,
+ * <code>not_set_up</code> when there is no operations stack,
+ * <code>rejected</code> when the repository has changes the branch has not, or
+ * <code>failed</code>, with its <code>message</code>.
  *
  * @author Daniel Sagenschneider
  */
@@ -115,12 +117,14 @@ public class PushMojo extends AbstractMojo {
 		case PUSHED -> {
 			Map<String, Object> answer = new LinkedHashMap<>();
 			answer.put("status", "pushed");
-			answer.put("repository", Deployer.repositoryStackName(this.application));
+			answer.put("repository", Operations.stackName(this.application));
 			getLog().info(ANSWER_LINE + mapper.writeValueAsString(answer));
 		}
 		case REJECTED -> this.fail("rejected", "The repository has changes " + this.branch
 				+ " has not, so it was not pushed: " + result.output().strip());
-		case FAILED -> this.fail("failed", "Failed to push " + this.branch + ": " + result.output().strip());
+		case NOT_SET_UP -> this.fail("not_set_up",
+				this.application + " has no operations stack, so no repository. Set it up first");
+		default -> this.fail("failed", "Failed to push " + this.branch + ": " + result.output().strip());
 		}
 	}
 

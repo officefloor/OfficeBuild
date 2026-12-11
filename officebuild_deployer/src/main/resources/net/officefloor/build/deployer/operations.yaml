@@ -490,7 +490,8 @@ Resources:
                   - !Sub arn:aws:cloudformation:*:${AWS::AccountId}:stack/${Application}/*
                   - !Sub arn:aws:cloudformation:*:${AWS::AccountId}:stack/${Application}-*/*
               - Effect: Allow
-                Action: [codepipeline:GetPipelineState, codepipeline:GetPipelineExecution, codepipeline:ListPipelineExecutions, codepipeline:ListActionExecutions]
+                # Starting a run again after a failed deploy, as OfficeAssistant tries three times
+                Action: [codepipeline:GetPipelineState, codepipeline:GetPipelineExecution, codepipeline:ListPipelineExecutions, codepipeline:ListActionExecutions, codepipeline:StartPipelineExecution]
                 Resource: !Sub arn:aws:codepipeline:${AWS::Region}:${AWS::AccountId}:${Pipeline}
               - Effect: Allow
                 Action: codebuild:BatchGetBuilds

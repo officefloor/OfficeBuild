@@ -35,7 +35,7 @@ public class Operations {
 
 	static final String BOUNDARY_OUTPUT = "Boundary";
 
-	static final String NARROW_ROLE_OUTPUT = "NarrowRole";
+	public static final String NARROW_ROLE_OUTPUT = "NarrowRole";
 
 	/**
 	 * Prefix of the line Check version writes with its status.
@@ -122,6 +122,26 @@ public class Operations {
 		 * Failed otherwise, or was stopped.
 		 */
 		failed
+	}
+
+	/**
+	 * Name of the pipeline's action checking the build image's version.
+	 */
+	public static final String CHECK_VERSION_ACTION = "CheckVersion";
+
+	/**
+	 * Name of the pipeline's action deploying.
+	 */
+	public static final String DEPLOY_ACTION = "Deploy";
+
+	/**
+	 * How a run is going.
+	 *
+	 * @param run    {@link Run}.
+	 * @param action Action running, such as {@link #DEPLOY_ACTION}, or
+	 *               <code>null</code> when not running or not known.
+	 */
+	public static record Progress(Run run, String action) {
 	}
 
 	/**

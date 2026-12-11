@@ -41,7 +41,7 @@ import software.amazon.awssdk.regions.Region;
 public class CodePush {
 
 	/**
-	 * Status of a push.
+	 * Status of a push or fetch.
 	 */
 	public enum Status {
 
@@ -54,6 +54,21 @@ public class CodePush {
 		 * Refused, as the repository has changes not in the branch.
 		 */
 		REJECTED,
+
+		/**
+		 * Fetched.
+		 */
+		FETCHED,
+
+		/**
+		 * The repository has no such branch, so nothing was fetched.
+		 */
+		NOT_FOUND,
+
+		/**
+		 * There is no repository, as the operations stack is not made.
+		 */
+		NOT_SET_UP,
 
 		/**
 		 * Failed for another reason.
@@ -157,13 +172,73 @@ public class CodePush {
 	 */
 	public static Result push(Path folder, String branch, URI repository, Region region, AwsCredentials credentials,
 			Path certificate) throws IOException {
+		Ran ran = git(folder, repository, region, credentials, certificate, "push", "--porcelain",
+				repository.toString(), "refs/heads/" + branch + ":refs/heads/" + branch);
+		if (ran.exit() == 0) {
+			return new Result(Status.PUSHED, ran.said());
+		}
+		// With --porcelain, a refused branch is a line starting with !
+		for (String line : ran.said().split("\n")) {
+			if (line.startsWith("!\t") && line.contains("refs/heads/" + branch)) {
+				return new Result(Status.REJECTED, ran.said());
+			}
+		}
+		return new Result(Status.FAILED, ran.said());
+	}
+
+	/**
+	 * Where a fetched branch is kept, followed by its name, so the folder's own
+	 * branches are left as they are.
+	 */
+	public static final String FETCHED_PREFIX = "refs/remotes/codecommit/";
+
+	/**
+	 * Fetches a branch, into {@link #FETCHED_PREFIX} and its name, replacing what
+	 * was fetched before.
+	 *
+	 * @param folder      Folder of the Git repository.
+	 * @param branch      Branch to fetch.
+	 * @param repository  Address of the repository.
+	 * @param region      {@link Region} of the repository.
+	 * @param credentials {@link AwsCredentials}.
+	 * @param certificate Certificate to trust, such as AWS Emulator's, or
+	 *                    <code>null</code> for the system's.
+	 * @return {@link Result}.
+	 * @throws IOException If Git can not be run.
+	 */
+	public static Result fetch(Path folder, String branch, URI repository, Region region, AwsCredentials credentials,
+			Path certificate) throws IOException {
+		// Whether there is the branch, as fetching one not there fails like any failure
+		Ran listed = git(folder, repository, region, credentials, certificate, "ls-remote", "--heads",
+				repository.toString(), "refs/heads/" + branch);
+		if (listed.exit() != 0) {
+			return new Result(Status.FAILED, listed.said());
+		}
+		if (!listed.said().contains("refs/heads/" + branch)) {
+			return new Result(Status.NOT_FOUND, listed.said());
+		}
+		Ran ran = git(folder, repository, region, credentials, certificate, "fetch", "--no-tags", "--force",
+				repository.toString(), "refs/heads/" + branch + ":" + FETCHED_PREFIX + branch);
+		return new Result((ran.exit() == 0) ? Status.FETCHED : Status.FAILED, ran.said());
+	}
+
+	/**
+	 * What Git said, and how it ended.
+	 */
+	private record Ran(int exit, String said) {
+	}
+
+	/**
+	 * Runs Git with the repository, signed in with the credentials, never asking.
+	 */
+	private static Ran git(Path folder, URI repository, Region region, AwsCredentials credentials, Path certificate,
+			String... arguments) throws IOException {
 		List<String> command = new ArrayList<>(List.of("git", "-c", "credential.helper=", "-c",
 				"credential.helper=" + CREDENTIAL_HELPER));
 		if (certificate != null) {
 			command.addAll(List.of("-c", "http.sslCAInfo=" + certificate.toAbsolutePath()));
 		}
-		command.addAll(List.of("push", "--porcelain", repository.toString(),
-				"refs/heads/" + branch + ":refs/heads/" + branch));
+		command.addAll(List.of(arguments));
 		ProcessBuilder builder = new ProcessBuilder(command).directory(folder.toFile()).redirectErrorStream(true);
 		Map<String, String> environment = builder.environment();
 		environment.put("GIT_TERMINAL_PROMPT", "0");
@@ -175,26 +250,13 @@ public class CodePush {
 		try (InputStream input = process.getInputStream()) {
 			input.transferTo(output);
 		}
-		int exit;
 		try {
-			exit = process.waitFor();
+			return new Ran(process.waitFor(), output.toString(StandardCharsets.UTF_8));
 		} catch (InterruptedException ex) {
 			process.destroy();
 			Thread.currentThread().interrupt();
-			throw new IOException("Interrupted pushing " + branch, ex);
+			throw new IOException("Interrupted running Git with " + repository, ex);
 		}
-		String said = output.toString(StandardCharsets.UTF_8);
-		if (exit == 0) {
-			return new Result(Status.PUSHED, said);
-		}
-
-		// With --porcelain, a refused branch is a line starting with !
-		for (String line : said.split("\n")) {
-			if (line.startsWith("!\t") && line.contains("refs/heads/" + branch)) {
-				return new Result(Status.REJECTED, said);
-			}
-		}
-		return new Result(Status.FAILED, said);
 	}
 
 }
