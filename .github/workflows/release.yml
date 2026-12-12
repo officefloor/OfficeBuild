@@ -1,0 +1,101 @@
+name: Release to Maven Central
+
+# Run by hand on main. Releases the version in development, the revision in
+# platform/pom.xml without -SNAPSHOT, or a version given for a minor or major
+# release. Signs and publishes the platform and every module to Maven Central, tags the code,
+# then moves the revision to the next patch's snapshot. Merging only moves
+# main forward.
+#
+# Publishes only the checksums Maven Central requires and no test jars, to keep
+# releases under Sonatype's monthly file count limit, which every OfficeFloor
+# project shares.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, such as 1.1.0. Leave empty for the version in development.
+        required: false
+
+permissions:
+  contents: write
+
+# One release at a time, never cancelling one under way
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+
+    - name: Checkout
+      uses: actions/checkout@v7
+
+    - name: Set up Maven
+      uses: stCarolas/setup-maven@v5.1
+      with:
+        maven-version: 3.9.16
+
+    - name: Set up JDK 17
+      uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: 17
+        server-id: central
+        server-username: SONATYPE_USERNAME
+        server-password: SONATYPE_PASSWORD
+        gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
+        gpg-passphrase: GPG_PASSPHRASE
+
+    - name: Version to release
+      id: version
+      env:
+        GIVEN: ${{ inputs.version }}
+      run: |
+        if [[ "${{ github.ref }}" != "refs/heads/main" ]]; then
+          echo "Release only from main" >&2
+          exit 1
+        fi
+        current="$(sed -n 's|.*<revision>\(.*\)</revision>.*|\1|p' platform/pom.xml)"
+        version="${GIVEN:-${current%-SNAPSHOT}}"
+        if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "Version must be like 1.2.3: $version" >&2
+          exit 1
+        fi
+        IFS=. read -r major minor patch <<< "$version"
+        echo "release=$version" >> "$GITHUB_OUTPUT"
+        echo "next=$major.$minor.$((patch + 1))-SNAPSHOT" >> "$GITHUB_OUTPUT"
+
+    # The platform names the versions applications use, so none may be a snapshot
+    - name: The platform names only released versions
+      run: |
+        for property in officecloud-version template-version; do
+          value="$(mvn -B -ntp -q -N -f platform/pom.xml help:evaluate -Dexpression=$property -DforceStdout)"
+          if [[ "$value" == *SNAPSHOT* ]]; then
+            echo "The platform's $property is $value. Release it, and name the released version, first." >&2
+            exit 1
+          fi
+          echo "$property is $value"
+        done
+    - name: Release to Maven Central
+      run: |
+        mvn -B -ntp -f bom/pom.xml \
+          -Drevision=${{ steps.version.outputs.release }} \
+          -Dofficefloor-deploy=sonatype \
+          -Dgpg.passphrase="${GPG_PASSPHRASE}" \
+          clean deploy
+      env:
+        SONATYPE_USERNAME: ${{ secrets.SONATYPE_USERNAME }}
+        SONATYPE_PASSWORD: ${{ secrets.SONATYPE_PASSWORD }}
+        GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+
+    - name: Tag, and move to the next snapshot
+      run: |
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git tag "v${{ steps.version.outputs.release }}"
+        sed -i "s|<revision>.*</revision>|<revision>${{ steps.version.outputs.next }}</revision>|" platform/pom.xml
+        git commit -am "Move to ${{ steps.version.outputs.next }} after releasing ${{ steps.version.outputs.release }}"
+        git push origin "v${{ steps.version.outputs.release }}" HEAD:main

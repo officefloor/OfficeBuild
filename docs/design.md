@@ -75,6 +75,10 @@ It is in `platform/pom.xml`, and is the parent of OfficeBuild's own BOM, `net.of
 OfficeBuild's own BOM adds the tools' own dependencies, such as the MCP SDK, Tomcat and slf4j. The platform never inherits these, so they never reach applications.
 
 The platform is released with OfficeBuild, at the same version, by a release job run by hand that releases the version in development, or a version given for a minor or major release, uploads it to Maven Central, tags the code, then moves development to the next patch. Merging only moves `main` forward.
+The job is `.github/workflows/release.yml`. It refuses to release while the platform names a snapshot of OfficeCloud or the template.
+The `release-to-maven-central` profile in `platform/pom.xml`, switched on by `-Dofficefloor-deploy=sonatype`, adds source and javadoc jars, signs, and publishes with Sonatype's `central-publishing-maven-plugin`.
+It publishes only the MD5 and SHA1 checksums Maven Central requires, and no test jars, to keep releases under Sonatype's monthly file count limit, which every OfficeFloor project shares.
+The repository needs the secrets `SONATYPE_USERNAME`, `SONATYPE_PASSWORD`, `GPG_PRIVATE_KEY` and `GPG_PASSPHRASE` before the first release.
 People get a new platform only when OfficeBootstrap's configuration pins an OfficeAssistant image containing it, a planned upgrade made monthly or quarterly. See Upgrading people in OfficeBootstrap's `docs/design.md`.
 Releasing OfficeBuild runs `~/OfficeCloudCheck`, so a set of versions reaches people only once it has been tested together, and with the tools that build it.
 The cost is that a new OfficeCloud or OfficePayment version reaches people only through a release of OfficeBuild.
