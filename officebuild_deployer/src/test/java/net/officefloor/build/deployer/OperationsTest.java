@@ -184,6 +184,55 @@ public class OperationsTest {
 	}
 
 	@UsesAwsEmulatorTest
+	public void madeAgainAfterFailingToBeCreated(@TempDir Path directory) throws Exception {
+		String application = "failed-test";
+		String stack = Operations.stackName(application);
+		List<String> progress = new ArrayList<>();
+		Deployer deployer = new Deployer(new Deployer.Configuration(directory, application, Region.US_EAST_1,
+				DeployerTest.emulatorAccess(emulator)).progress(progress::add)
+				.timing(Duration.ofMillis(100), Duration.ofMinutes(2)));
+		try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
+			try {
+				// An earlier try made the repository, then failed, keeping it
+				cloudFormation.createStack((request) -> request.stackName(stack).templateBody("""
+						Resources:
+						  Repository:
+						    Type: AWS::CodeCommit::Repository
+						    DeletionPolicy: Retain
+						    Properties:
+						      RepositoryName: failed-test
+						  Fails:
+						    Type: AWS::S3::Bucket
+						    DependsOn: Repository
+						    Properties:
+						      BucketName: Not_A_Bucket!
+						"""));
+				String status = null;
+				for (int i = 0; (i < 100) && !"ROLLBACK_COMPLETE".equals(status); i++) {
+					Thread.sleep(100);
+					status = cloudFormation.describeStacks((request) -> request.stackName(stack)).stacks().get(0)
+							.stackStatusAsString();
+				}
+				assertEquals("ROLLBACK_COMPLETE", status);
+
+				// Made again, using the repository kept
+				Map<String, String> outputs = deployer.ensureOperations("1.0.0", IMAGES);
+				assertTrue(progress.contains("Removing " + stack + ", which failed to be created"),
+						progress.toString());
+				assertEquals(Operations.Status.current, deployer.operationsStatus());
+				assertTrue(outputs.get(Operations.REPOSITORY_OUTPUT).endsWith("/" + application), outputs.toString());
+
+			} finally {
+				cloudFormation.deleteStack((request) -> request.stackName(stack));
+				Thread.sleep(2000);
+				try (CodeCommitClient codeCommit = emulator.client(CodeCommitClient.builder())) {
+					codeCommit.deleteRepository((request) -> request.repositoryName(application));
+				}
+			}
+		}
+	}
+
+	@UsesAwsEmulatorTest
 	public void investigateRole(@TempDir Path directory) throws Exception {
 		List<String> progress = new ArrayList<>();
 		Deployer deployer = new Deployer(new Deployer.Configuration(directory, "investigate-test", Region.US_EAST_1,

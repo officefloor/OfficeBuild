@@ -560,12 +560,23 @@ public class Deployer {
 		}
 		try (CloudFormationClient cloudFormation = this.client(CloudFormationClient.builder(),
 				this.configuration.region)) {
+			software.amazon.awssdk.services.cloudformation.model.Stack existing = describe(cloudFormation, name);
+			if ((existing != null) && FAILED_TO_CREATE.contains(existing.stackStatusAsString())) {
+				return true; // the failed stack is removed first, keeping the repository
+			}
 			cloudFormation.describeStackResource((request) -> request.stackName(name).logicalResourceId("Repository"));
 			return false; // the stack's own
 		} catch (CloudFormationException ex) {
 			return true; // no stack, or a stack without it
 		}
 	}
+
+	/**
+	 * Statuses of a stack that failed to be created, so cannot be updated and is
+	 * removed before it is made again.
+	 */
+	private static final List<String> FAILED_TO_CREATE = List.of("ROLLBACK_COMPLETE", "ROLLBACK_FAILED",
+			"DELETE_FAILED");
 
 	/**
 	 * Obtains how the pipeline's latest run went.
@@ -1520,8 +1531,7 @@ public class Deployer {
 				this.configuration.progress.accept("Waiting for " + name + " to finish changing");
 				existing = this.awaitStack(cloudFormation, name, false);
 			}
-			if ((existing != null) && List.of("ROLLBACK_COMPLETE", "ROLLBACK_FAILED", "DELETE_FAILED")
-					.contains(existing.stackStatusAsString())) {
+			if ((existing != null) && FAILED_TO_CREATE.contains(existing.stackStatusAsString())) {
 				this.configuration.progress.accept("Removing " + name + ", which failed to be created");
 				cloudFormation.deleteStack((request) -> request.stackName(name).roleARN(role));
 				this.awaitDeleted(cloudFormation, name);
