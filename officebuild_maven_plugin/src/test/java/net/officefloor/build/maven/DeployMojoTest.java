@@ -32,11 +32,13 @@ import net.officefloor.cloud.cloudformation.AfterDeploymentType;
 import net.officefloor.cloud.cloudformation.CloudFormationTemplate;
 import net.officefloor.cloud.cloudformation.ComponentDefinition;
 import net.officefloor.cloud.cloudformation.Upload;
+import net.officefloor.build.deployer.Administrator;
 import net.officefloor.build.deployer.AwsAccess;
 import software.amazon.awssdk.awscore.client.builder.AwsClientBuilder;
 import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.s3.S3Client;
 
 /**
@@ -270,14 +272,113 @@ public class DeployMojoTest {
 			assertEquals("OFFICEBUILD_INVESTIGATE {\"status\":\"ready\",\"role\":\"arn:aws:iam::000000000000:role/"
 					+ "officebuild-investigate\"}", answer);
 		} finally {
-			try (software.amazon.awssdk.services.iam.IamClient iam = emulator
-					.client(software.amazon.awssdk.services.iam.IamClient.builder())) {
+			try (IamClient iam = emulator.client(IamClient.builder())) {
 				iam.detachRolePolicy((request) -> request.roleName("officebuild-investigate")
 						.policyArn("arn:aws:iam::aws:policy/ReadOnlyAccess"));
 				iam.deleteRolePolicy((request) -> request.roleName("officebuild-investigate").policyName("no-data"));
 				iam.deleteRole((request) -> request.roleName("officebuild-investigate"));
 			}
 		}
+	}
+
+	@UsesAwsEmulatorTest
+	public void administratorIsMadeWithThePasswordGiven() throws Exception {
+		List<String> infos = new ArrayList<>();
+		AdministratorMojo mojo = new AdministratorMojo();
+		mojo.access = emulatorAccess();
+		mojo.madeBy = "OfficeAssistant";
+		mojo.environment = Map.of(AdministratorMojo.USERNAME_VARIABLE, "jsmith",
+				AdministratorMojo.PASSWORD_VARIABLE, "a-Secret-of-the-persons-1")::get;
+		mojo.setLog(new SystemStreamLog() {
+			@Override
+			public void info(CharSequence content) {
+				infos.add(content.toString());
+			}
+		});
+		try {
+			assertDoesNotThrow(() -> mojo.execute());
+			assertEquals("OFFICEBUILD_ADMINISTRATOR {\"status\":\"made\",\"account\":\"000000000000\","
+					+ "\"signIn\":\"https://000000000000.signin.aws.amazon.com/console\"}", administratorAnswer(infos));
+			assertTrue(infos.stream().noneMatch((info) -> info.contains("a-Secret-of-the-persons-1")), "Never logged");
+			try (IamClient iam = emulator.client(IamClient.builder())) {
+				assertEquals(List.of(Administrator.ADMINISTRATOR_POLICY),
+						iam.listAttachedUserPolicies((request) -> request.userName("jsmith")).attachedPolicies()
+								.stream().map((policy) -> policy.policyArn()).toList());
+				assertEquals("jsmith", iam.getLoginProfile((request) -> request.userName("jsmith")).loginProfile()
+						.userName(), "Signs in to the console");
+			}
+
+			// Made again, the user is kept as it is
+			infos.clear();
+			assertDoesNotThrow(() -> mojo.execute());
+			assertTrue(administratorAnswer(infos).contains("\"status\":\"exists\""), administratorAnswer(infos));
+		} finally {
+			try (IamClient iam = emulator.client(IamClient.builder())) {
+				iam.detachUserPolicy(
+						(request) -> request.userName("jsmith").policyArn(Administrator.ADMINISTRATOR_POLICY));
+				iam.deleteLoginProfile((request) -> request.userName("jsmith"));
+				iam.deleteUser((request) -> request.userName("jsmith"));
+			}
+		}
+	}
+
+	@UsesAwsEmulatorTest
+	public void administratorRefusedAWeakPasswordLeavesNothingMade() throws Exception {
+		List<String> infos = new ArrayList<>();
+		AdministratorMojo mojo = new AdministratorMojo();
+		mojo.access = emulatorAccess();
+		mojo.madeBy = "OfficeAssistant";
+		mojo.environment = Map.of(AdministratorMojo.USERNAME_VARIABLE, "weak",
+				AdministratorMojo.PASSWORD_VARIABLE, "Short-1")::get;
+		mojo.setLog(new SystemStreamLog() {
+			@Override
+			public void info(CharSequence content) {
+				infos.add(content.toString());
+			}
+		});
+		try (IamClient iam = emulator.client(IamClient.builder())) {
+			iam.updateAccountPasswordPolicy((request) -> request.minimumPasswordLength(20));
+			try {
+				assertDoesNotThrow(() -> mojo.execute());
+				assertTrue(administratorAnswer(infos).contains("\"status\":\"weak_password\""),
+						administratorAnswer(infos));
+				assertTrue(iam.listUsers().users().stream().noneMatch((user) -> "weak".equals(user.userName())),
+						"Nothing made");
+			} finally {
+				iam.deleteAccountPasswordPolicy();
+			}
+		}
+	}
+
+	@Test
+	public void administratorNeedsTheUserNameAndPassword() {
+		AdministratorMojo mojo = new AdministratorMojo();
+		mojo.environment = Map.of(AdministratorMojo.USERNAME_VARIABLE, "jsmith")::get;
+		assertThrows(MojoFailureException.class, () -> mojo.execute());
+	}
+
+	@Test
+	public void administratorNeedsANameIamAllows() {
+		List<String> infos = new ArrayList<>();
+		AdministratorMojo mojo = new AdministratorMojo();
+		mojo.environment = Map.of(AdministratorMojo.USERNAME_VARIABLE, "j smith", AdministratorMojo.PASSWORD_VARIABLE,
+				"a-Secret-of-the-persons-1")::get;
+		mojo.setLog(new SystemStreamLog() {
+			@Override
+			public void info(CharSequence content) {
+				infos.add(content.toString());
+			}
+		});
+		assertDoesNotThrow(() -> mojo.execute());
+		assertEquals("OFFICEBUILD_ADMINISTRATOR {\"status\":\"invalid_name\"}", administratorAnswer(infos));
+	}
+
+	/**
+	 * Obtains the last answer of the administrator goal.
+	 */
+	private static String administratorAnswer(List<String> infos) {
+		return infos.stream().filter((info) -> info.startsWith(AdministratorMojo.ANSWER_LINE))
+				.reduce((first, last) -> last).orElseThrow();
 	}
 
 	@UsesAwsEmulatorTest

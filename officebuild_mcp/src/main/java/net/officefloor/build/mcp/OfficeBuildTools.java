@@ -1462,11 +1462,21 @@ public class OfficeBuildTools {
 	private Outcome answered(String goal, String start, String profile, Map<String, String> properties,
 			Consumer<String> progress, java.util.function.Predicate<Map<String, Object>> isSuccess, String done,
 			String failing) throws Exception {
+		return this.answered(goal, start, profile, properties, Map.of(), progress, isSuccess, done, failing);
+	}
+
+	/**
+	 * Runs a goal answering one line, with its environment.
+	 */
+	private Outcome answered(String goal, String start, String profile, Map<String, String> properties,
+			Map<String, String> environment, Consumer<String> progress,
+			java.util.function.Predicate<Map<String, Object>> isSuccess, String done, String failing)
+			throws Exception {
 		Project project = Project.find(this.folder);
 		List<String> arguments = new ArrayList<>(List.of("-B", "-pl", project.getModule(), PLUGIN + ":" + goal));
 		arguments.addAll(profile(profile));
 		arguments.addAll(properties(properties));
-		Run run = this.run(project, arguments, Map.of(), progress);
+		Run run = this.run(project, arguments, environment, progress);
 		Map<String, Object> answer = null;
 		for (String line : run.lines) {
 			int index = line.indexOf(start);
@@ -1499,6 +1509,36 @@ public class OfficeBuildTools {
 		return this.answered("investigate", INVESTIGATE_ANSWER, profile, properties, progress,
 				(answer) -> "ready".equals(answer.get(STATUS)), "Ready to look into the account of ",
 				"Making the read only role of ");
+	}
+
+	/**
+	 * Start of the line <code>officebuild:administrator</code> answers.
+	 */
+	public static final String ADMINISTRATOR_ANSWER = "OFFICEBUILD_ADMINISTRATOR ";
+
+	/**
+	 * Makes the person's administrator user, in an account signed in to as its
+	 * root user, as <code>officebuild:administrator</code> answers. The password
+	 * is given in the environment, never on the command line.
+	 *
+	 * @param username   User name.
+	 * @param password   Password the person chose.
+	 * @param profile    AWS profile to sign in with, or <code>null</code>.
+	 * @param properties Build properties.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with the answer in its details.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome administrator(String username, String password, String profile, Map<String, String> properties,
+			Consumer<String> progress) throws Exception {
+		Map<String, String> environment = new LinkedHashMap<>();
+		environment.put("OFFICEBUILD_ADMINISTRATOR_USERNAME", username);
+		environment.put("OFFICEBUILD_ADMINISTRATOR_PASSWORD", password);
+		Map<String, String> given = new LinkedHashMap<>(properties);
+		given.put("officebuild.madeBy", "OfficeAssistant");
+		return this.answered("administrator", ADMINISTRATOR_ANSWER, profile, given, environment, progress,
+				(answer) -> "made".equals(answer.get(STATUS)), "Made the administrator " + username + " for ",
+				"Making the administrator for ");
 	}
 
 	/**
