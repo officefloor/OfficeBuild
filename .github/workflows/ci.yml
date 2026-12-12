@@ -1,0 +1,85 @@
+name: CI
+
+# Builds and tests on every push to main and every pull request, as
+# test-local.sh does on this computer. The parts this repository depends on are
+# built from their main branches first, as OfficeBootstrap's build-all.sh does.
+# Branch protection on main requires this to pass, so Dependabot's updates are
+# merged only once tested (dependabot-auto-merge.yml).
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build and test
+    runs-on: ubuntu-latest
+    steps:
+
+    - name: Check out OfficeBuild
+      uses: actions/checkout@v7
+      with:
+        path: OfficeBuild
+
+    - name: Check out OfficeCloud
+      uses: actions/checkout@v7
+      with:
+        repository: officefloor/OfficeCloud
+        path: OfficeCloud
+
+    - name: Check out OfficeTemplate
+      uses: actions/checkout@v7
+      with:
+        repository: officefloor/OfficeTemplate
+        path: OfficeTemplate
+
+    - name: Set up JDK 17
+      uses: actions/setup-java@v6
+      with:
+        distribution: temurin
+        java-version: 17
+        cache: maven
+
+    - name: Set up pnpm
+      uses: pnpm/action-setup@v6
+      with:
+        version: 12.26.0
+
+    - name: Set up Node
+      uses: actions/setup-node@v7
+      with:
+        node-version: 22
+
+    # OfficeCloud's build-local.sh publishes its Vite plugin to a local registry,
+    # as on this computer. pnpm takes @officefloor packages from there
+    - name: Point pnpm at the local registry
+      run: |
+        mkdir -p ~/.config/pnpm
+        cat > ~/.config/pnpm/config.yaml <<'EOF'
+        registries:
+          "@officefloor": http://127.0.0.1:4873/
+        minimumReleaseAgeExclude:
+          - "@officefloor/*"
+        EOF
+
+    # Every part is built before any is tested, in the order of OfficeBootstrap's
+    # build-all.sh, as some tests use parts built after their own
+    - name: Build the parts, as build-all.sh does
+      run: |
+        for PART in OfficeCloud OfficeTemplate OfficeBuild; do
+          echo "::group::Build $PART"
+          "./$PART/build-local.sh"
+          echo "::endgroup::"
+        done
+
+    - name: Test OfficeBuild
+      run: ./OfficeBuild/test-local.sh
