@@ -418,8 +418,13 @@ public class Deployer {
 		}
 		// Asked of CodeCommit, as a repository kept from an earlier stack is not the stack's
 		try (CodeCommitClient codeCommit = this.client(CodeCommitClient.builder(), this.configuration.region)) {
-			return URI.create(codeCommit.getRepository((request) -> request.repositoryName(this.configuration.application))
+			URI announced = URI.create(codeCommit
+					.getRepository((request) -> request.repositoryName(this.configuration.application))
 					.repositoryMetadata().cloneUrlHttp());
+			// AWS Emulator serves Git itself, at the same path, which it may announce on AWS's host
+			return this.configuration.access.getEndpoint()
+					.map((endpoint) -> endpoint.resolve("/v1/repos/" + this.configuration.application))
+					.orElse(announced);
 		} catch (software.amazon.awssdk.services.codecommit.model.RepositoryDoesNotExistException ex) {
 			return null;
 		}
