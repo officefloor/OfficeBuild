@@ -30,7 +30,17 @@ public class AssembleMojoTest {
 	 * Writes a component's built definition into its folder.
 	 */
 	private static void component(Path folder, String name, int rules) throws Exception {
+		component(folder, name, rules, null);
+	}
+
+	/**
+	 * Writes a component's built definition, choosing the CloudFront plan.
+	 */
+	private static void component(Path folder, String name, int rules, FrontDoor.Plan plan) throws Exception {
 		CloudFormationTemplate template = new CloudFormationTemplate();
+		if (plan != null) {
+			FrontDoor.of(template).plan(plan);
+		}
 		template.addResource(CloudFormationTemplate.logicalId("Table", name), "AWS::DynamoDB::Table", Map.of("TableName", name));
 		FrontDoor.of(template).addApi(CloudFormationTemplate.logicalId("Api", name), Map.of("DomainName", name + ".example.com"),
 				List.of("/" + name + "/*"));
@@ -66,11 +76,12 @@ public class AssembleMojoTest {
 
 	@Test
 	public void failsNamingComponents(@TempDir Path base) throws Exception {
-		component(base, "app", 3);
-		component(base, "search", 3);
+		// Pay as you go, as on the Free plan one rule limits each address for all
+		component(base, "app", 51, FrontDoor.Plan.NONE);
+		component(base, "search", 50, FrontDoor.Plan.NONE);
 		MojoFailureException failure = assertThrows(MojoFailureException.class,
 				() -> mojo(base, "app", "search").execute());
-		assertTrue(failure.getMessage().contains("allows 5 WAF rules"), failure.getMessage());
+		assertTrue(failure.getMessage().contains("allows 100 WAF rules"), failure.getMessage());
 		assertTrue(failure.getMessage().contains("from app") && failure.getMessage().contains("from search"),
 				failure.getMessage());
 	}
