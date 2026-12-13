@@ -11,7 +11,8 @@
 #
 # Signs in to AWS as the AWS command line does, so set AWS_PROFILE to choose the
 # account. Makes the repository when it is missing. ECR keeps the image, about
-# 1 GB, for about 10 US cents a month. Remove it with:
+# 1 GB, for about 10 US cents a month, and expires the one each push replaces
+# after a day. Remove it with:
 #   aws ecr delete-repository --repository-name officebuild --force --region <region>
 # Uses Docker, or Podman when Docker is not installed. Set CONTAINER_ENGINE to choose.
 
@@ -53,6 +54,11 @@ if ! aws ecr describe-repositories --repository-names officebuild --region "$REG
 		--image-tag-mutability MUTABLE > /dev/null
 	echo "Made the repository officebuild"
 fi
+
+# Each push moves the tag, leaving the image before it untagged, so ECR expires those after a day
+aws ecr put-lifecycle-policy --repository-name officebuild --region "$REGION" --lifecycle-policy-text \
+	'{"rules":[{"rulePriority":1,"description":"Expire images left untagged by a later push","selection":{"tagStatus":"untagged","countType":"sinceImagePushed","countUnit":"days","countNumber":1},"action":{"type":"expire"}}]}' \
+	> /dev/null
 
 aws ecr get-login-password --region "$REGION" | "$ENGINE" login --username AWS --password-stdin "$REGISTRY"
 "$ENGINE" tag "$IMAGE" "$TARGET"
