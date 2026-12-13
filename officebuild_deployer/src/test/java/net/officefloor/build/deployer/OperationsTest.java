@@ -61,6 +61,19 @@ public class OperationsTest {
 	}
 
 	@Test
+	public void buildReadsTheCodeGivenItInTheArtifactsBucket() {
+		// The Artifacts bucket is named after the operations stack, which the build
+		// is denied, and AWS Emulator does not enforce IAM, so checked here
+		String template = Operations.template();
+		String build = template.substring(template.indexOf("  BuildRole:"), template.indexOf("  Deploy:\n"));
+		assertTrue(build.contains("Action: s3:GetObject\n                Resource: !Sub \"${Artifacts.Arn}/*\""),
+				"Build allowed to read the code given it");
+		String deny = build.substring(build.indexOf("- Effect: Deny"));
+		assertTrue(deny.contains("NotAction: s3:GetObject"), "Deny leaves reading the code given it: " + deny);
+		assertTrue(deny.contains("${Application}-operations-*/*"), "Else denied the operations stack's bucket");
+	}
+
+	@Test
 	public void templateVersionMatches() {
 		assertTrue(Operations.template().contains("  Version:\n    Description: Version of the operations stack, "
 				+ "raised by OfficeBuild as it changes\n    Value: \"" + Operations.VERSION + "\"\n"),

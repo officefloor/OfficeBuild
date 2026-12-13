@@ -158,6 +158,10 @@ Resources:
                   - ses:*
                   - dsql:*
                   - pricingplanmanager:*
+                  # Read by the flat-rate plan's subscription, as in PricingPlanManagerFullAccess
+                  - freetier:GetAccountPlanState
+                  - cloudwatch:GetMetricData
+                  - shield:ListProtections
                 Resource: "*"
               # Never the operations stack, its roles, its bucket or the repository
               - Effect: Deny
@@ -338,9 +342,10 @@ Resources:
               - Effect: Allow
                 Action: [ses:PutAccountSuppressionAttributes, ses:GetEmailIdentity, ses:CreateEmailIdentity]
                 Resource: "*"
-              # Never the operations stack or its bucket
+              # Never the operations stack or its bucket, apart from reading the code the pipeline gives it,
+              # as the Artifacts bucket is named after the stack
               - Effect: Deny
-                Action: "*"
+                NotAction: s3:GetObject
                 Resource:
                   - !Sub arn:aws:cloudformation:*:${AWS::AccountId}:stack/${Application}-operations/*
                   - !Sub "arn:aws:s3:::${Application}-operations-*"
