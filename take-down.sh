@@ -5,11 +5,11 @@
 # buckets they hold, emptied first, and what they leave behind. For trying
 # OfficeAssistant's release in a real account. Never run by OfficeAssistant.
 #
-# Usage: take-down.sh <application> <region> [--keep-code]
+# Usage: take-down.sh <application> <region>
 #
-# --keep-code keeps the code's CodeCommit repository, which its stacks keep on
-# purpose. Without it the repository is deleted too, so only the code on this
-# computer is left.
+# Every stack is removed. The code's CodeCommit repository is kept, as no stack
+# removes it, unless asked: it then asks whether to delete it too, so only the
+# code on this computer is left. OfficeAssistant makes it again from there.
 #
 # Signs in as the AWS command line does, so set AWS_PROFILE to choose the
 # account, which needs an administrator. Lists all it will remove, and asks for
@@ -24,9 +24,8 @@ set -euo pipefail
 
 APP="${1:-}"
 REGION="${2:-}"
-KEEP_CODE="${3:-}"
-if [[ -z "$APP" || -z "$REGION" ]] || [[ -n "$KEEP_CODE" && "$KEEP_CODE" != "--keep-code" ]]; then
-	echo "Usage: $0 <application> <region> [--keep-code]" >&2
+if [[ -z "$APP" || -z "$REGION" || -n "${3:-}" ]]; then
+	echo "Usage: $0 <application> <region>" >&2
 	exit 1
 fi
 EDGE=us-east-1
@@ -55,11 +54,11 @@ for ENTRY in "${STACKS[@]}"; do
 		FOUND+=("$ENTRY")
 	fi
 done
-if [[ "$KEEP_CODE" != "--keep-code" ]] \
-	&& aws codecommit get-repository --region "$REGION" --repository-name "$APP" > /dev/null 2>&1; then
-	echo "  the code's repository $APP, in CodeCommit. Keep it with --keep-code"
+HAS_CODE=false
+if aws codecommit get-repository --region "$REGION" --repository-name "$APP" > /dev/null 2>&1; then
+	HAS_CODE=true
 fi
-if [[ ${#FOUND[@]} -eq 0 ]] && ! aws codecommit get-repository --region "$REGION" --repository-name "$APP" > /dev/null 2>&1; then
+if [[ ${#FOUND[@]} -eq 0 && "$HAS_CODE" != true ]]; then
 	echo "  nothing: no stack or repository is named $APP in $REGION or $EDGE. Check the application's name."
 	exit 1
 fi
@@ -69,6 +68,18 @@ read -r -p "Type $APP to remove it: " CONFIRM
 if [[ "$CONFIRM" != "$APP" ]]; then
 	echo "Nothing removed."
 	exit 1
+fi
+DELETE_CODE=false
+if [[ "$HAS_CODE" == true ]]; then
+	echo
+	echo "The code's repository $APP, in CodeCommit, is kept unless you delete it."
+	echo "Deleted, only the code on this computer is left, and it can not be got back."
+	read -r -p "Type delete to delete the code's repository too, or press Enter to keep it: " CODE
+	if [[ "$CODE" == delete ]]; then
+		DELETE_CODE=true
+	else
+		echo "The code's repository is kept."
+	fi
 fi
 
 # The role each stack is deleted as, removed however this ends
@@ -121,8 +132,7 @@ for ENTRY in "${FOUND[@]}"; do
 done
 
 # What stacks keep, or leave
-if [[ "$KEEP_CODE" != "--keep-code" ]] \
-	&& aws codecommit get-repository --region "$REGION" --repository-name "$APP" > /dev/null 2>&1; then
+if [[ "$DELETE_CODE" == true ]]; then
 	echo "Removing the code's repository $APP"
 	aws codecommit delete-repository --region "$REGION" --repository-name "$APP" > /dev/null
 fi
