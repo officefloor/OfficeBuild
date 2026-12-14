@@ -76,7 +76,7 @@ public class Operations {
 			"secretsmanager:GetSecretValue", "secretsmanager:BatchGetSecretValue", "kms:Decrypt",
 			"cognito-idp:ListUsers", "cognito-idp:ListUsersInGroup", "cognito-idp:AdminGetUser");
 
-	static final String VERSION_OUTPUT = "Version";
+	public static final String VERSION_OUTPUT = "Version";
 
 	/**
 	 * Branch the pipeline deploys: the one release under way. A push to it

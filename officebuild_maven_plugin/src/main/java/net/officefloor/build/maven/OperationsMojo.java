@@ -33,8 +33,10 @@ import tools.jackson.databind.ObjectMapper;
  * <code>succeeded</code>, <code>image_not_found</code>,
  * <code>deploy_failed</code> or <code>failed</code>. Setting up adds
  * <code>set_up</code>, <code>made</code>, <code>upgraded</code> or
- * <code>unchanged</code>. Once made, <code>narrow_role</code> names the role
- * the person's sign in takes day to day.
+ * <code>unchanged</code>. Once made, <code>version</code> is the stack's own
+ * version, <code>application</code> and <code>region</code> where its code
+ * and pipeline are, and <code>narrow_role</code> names the role the person's
+ * sign in takes day to day.
  * <p>
  * Given <code>officebuild.commit</code>, the run is the latest of that commit,
  * <code>none</code> until the pipeline starts it, with the <code>action</code>
@@ -180,7 +182,11 @@ public class OperationsMojo extends AbstractMojo {
 			}
 			answer.put("status", status.name());
 			if (status != Operations.Status.none) {
-				String narrowRole = deployer.operationsOutputs().get(Operations.NARROW_ROLE_OUTPUT);
+				Map<String, String> outputs = deployer.operationsOutputs();
+				answer.put("version", Integer.parseInt(outputs.getOrDefault(Operations.VERSION_OUTPUT, "0").strip()));
+				answer.put("application", this.application);
+				answer.put("region", this.region);
+				String narrowRole = outputs.get(Operations.NARROW_ROLE_OUTPUT);
 				if (narrowRole != null) {
 					answer.put("narrow_role", narrowRole);
 				}

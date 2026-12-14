@@ -254,6 +254,8 @@ public class DeployMojoTest {
 			assertTrue(answer.get().startsWith("OFFICEBUILD_OPERATIONS {\"set_up\":\"unchanged\",\"status\":\"current\""),
 					answer.get());
 			assertTrue(answer.get().contains("\"narrow_role\":\"arn:aws:iam::000000000000:role/"), answer.get());
+			assertTrue(answer.get().contains("\"status\":\"current\",\"version\":1,\"application\":\"operations-goal-test\",\"region\":\"us-east-1\""),
+					answer.get());
 
 			// A commit not yet run, then a run started
 			mojo.setUp = false;

@@ -359,12 +359,19 @@ public class OfficeBuildToolsTest {
 	@Test
 	public void pushAnswered() throws Exception {
 		RecordedMaven maven = new RecordedMaven()
-				.answer(0, "[INFO] OFFICEBUILD_PUSH {\"status\":\"pushed\",\"repository\":\"shop-repository\"}");
+				.answer(0, "[INFO] OFFICEBUILD_PUSH {\"status\":\"pushed\"}");
 		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords).push(null, Map.of(),
 				this.progress::add);
 		assertTrue(outcome.isSuccess(), outcome.getMessage());
 		assertEquals("pushed", outcome.getDetails().get("status"));
 		assertEquals(List.of("-B", "-pl", "app", OfficeBuildTools.PLUGIN + ":push"), maven.arguments.get(0));
+
+		// A branch deleted
+		outcome = new OfficeBuildTools(this.folder,
+				new RecordedMaven().answer(0, "[INFO] OFFICEBUILD_PUSH {\"status\":\"deleted\"}"), this.passwords)
+				.push(null, Map.of("officebuild.branch", "release", "officebuild.delete", "true"), this.progress::add);
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals("deleted", outcome.getDetails().get("status"));
 	}
 
 	@Test

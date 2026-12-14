@@ -1358,8 +1358,9 @@ public class OfficeBuildTools {
 	}
 
 	/**
-	 * Pushes <code>main</code> to the application's CodeCommit repository,
-	 * making the repository first if need be.
+	 * Pushes a branch to the application's CodeCommit repository,
+	 * <code>main</code> unless <code>officebuild.branch</code> says otherwise,
+	 * or deletes it given <code>officebuild.delete</code>.
 	 *
 	 * @param profile    AWS profile to sign in with, or <code>null</code> for
 	 *                   AWS's usual credentials.
@@ -1367,8 +1368,8 @@ public class OfficeBuildTools {
 	 *                   <code>officebuild.emulatorPort</code>.
 	 * @param progress   Receives what is being done.
 	 * @return {@link Outcome}, with its <code>status</code>: <code>pushed</code>,
-	 *         <code>not_connected</code>, <code>rejected</code> or
-	 *         <code>failed</code>.
+	 *         <code>deleted</code>, <code>not_connected</code>, <code>gone</code>,
+	 *         <code>rejected</code> or <code>failed</code>.
 	 * @throws Exception If fails to run Maven.
 	 */
 	public Outcome push(String profile, Map<String, String> properties, Consumer<String> progress)
@@ -1391,9 +1392,12 @@ public class OfficeBuildTools {
 			return status(run.failure("Pushing " + project.getApplication() + " failed"), "failed");
 		}
 		Map<String, Object> details = new LinkedHashMap<>(answer);
-		return "pushed".equals(details.get(STATUS))
-				? new Outcome(true, "Pushed " + project.getApplication() + " to " + details.get("repository"), details)
-				: new Outcome(false, String.valueOf(details.get("message")), details);
+		if ("pushed".equals(details.get(STATUS))) {
+			return new Outcome(true, "Pushed " + project.getApplication(), details);
+		} else if ("deleted".equals(details.get(STATUS))) {
+			return new Outcome(true, "Deleted the branch of " + project.getApplication(), details);
+		}
+		return new Outcome(false, String.valueOf(details.get("message")), details);
 	}
 
 	/**
