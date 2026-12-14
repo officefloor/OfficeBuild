@@ -410,10 +410,10 @@ public class OfficeBuildToolsTest {
 		assertTrue(outcome.isSuccess(), "Nothing kept yet is not a failure");
 		assertEquals("not_found", outcome.getDetails().get("status"));
 		outcome = new OfficeBuildTools(this.folder, new RecordedMaven().answer(1,
-				"[INFO] OFFICEBUILD_FETCH {\"status\":\"not_set_up\",\"message\":\"shop has no operations stack\"}"),
+				"[INFO] OFFICEBUILD_FETCH {\"status\":\"gone\",\"message\":\"There is no repository named shop\"}"),
 				this.passwords).fetch(null, Map.of(), this.progress::add);
 		assertFalse(outcome.isSuccess());
-		assertEquals("not_set_up", outcome.getDetails().get("status"));
+		assertEquals("gone", outcome.getDetails().get("status"));
 	}
 
 	@Test

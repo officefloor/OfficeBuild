@@ -419,7 +419,7 @@ public class DeployerTest {
 	}
 
 	@UsesAwsEmulatorTest
-	public void pushesAndFetchesWithTheOperationsRepository(@TempDir Path directory) throws Exception {
+	public void pushesFetchesAndDeletesWithTheRepository(@TempDir Path directory) throws Exception {
 		List<String> progress = new ArrayList<>();
 		Deployer deployer = new Deployer(new Deployer.Configuration(directory, "push-test", Region.US_EAST_1,
 				emulatorAccess()).progress(progress::add).timing(Duration.ofMillis(100), Duration.ofMinutes(2)));
@@ -432,9 +432,10 @@ public class DeployerTest {
 		git(project, "add", "README.md");
 		git(project, "-c", "user.name=Person", "-c", "user.email=person@example.com", "commit", "-q", "-m", "First");
 
-		// Nowhere to push or fetch until the operations stack is made
-		assertEquals(CodePush.Status.NOT_SET_UP, deployer.push(project, "main").status());
-		assertEquals(CodePush.Status.NOT_SET_UP, deployer.fetch(project, "main").status());
+		// Nowhere to push or fetch until the repository is made
+		assertEquals(CodePush.Status.GONE, deployer.push(project, "main").status());
+		assertEquals(CodePush.Status.GONE, deployer.fetch(project, "main").status());
+		assertEquals(CodePush.Status.GONE, deployer.deleteBranch(project, "main").status());
 		deployer.ensureOperations("1.0.0", "public.ecr.aws/officefloor/officebuild");
 		try {
 
@@ -468,9 +469,23 @@ public class DeployerTest {
 					"-m", "Changed");
 			assertEquals(CodePush.Status.REJECTED, deployer.push(project, "main").status());
 
+			// Another branch pushed, then deleted, and deleted again once not there
+			git(project, "branch", "release");
+			assertEquals(CodePush.Status.PUSHED, deployer.push(project, "release").status());
+			CodePush.Result deleted = deployer.deleteBranch(project, "release");
+			assertEquals(CodePush.Status.DELETED, deleted.status(), deleted.output());
+			assertEquals(CodePush.Status.NOT_FOUND, deployer.fetch(other, "release").status());
+			assertEquals(CodePush.Status.DELETED, deployer.deleteBranch(project, "release").status());
+			assertEquals(CodePush.Status.FETCHED, deployer.fetch(other, "main").status(), "Others kept");
+
 		} finally {
 			try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
 				cloudFormation.deleteStack((request) -> request.stackName(Operations.stackName("push-test")));
+			}
+			Thread.sleep(2000);
+			try (software.amazon.awssdk.services.codecommit.CodeCommitClient codeCommit = emulator
+					.client(software.amazon.awssdk.services.codecommit.CodeCommitClient.builder())) {
+				codeCommit.deleteRepository((request) -> request.repositoryName("push-test"));
 			}
 		}
 	}

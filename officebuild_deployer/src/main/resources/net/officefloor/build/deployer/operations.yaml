@@ -13,27 +13,11 @@ Parameters:
   DeployImage:
     Type: String
     Description: Image the deploy project runs, kept as Check version last set it
-  KeptRepository:
-    Type: String
-    Description: Whether the code's repository is already in the account, kept from an earlier stack, so is used, not made
-    AllowedValues: ["true", "false"]
-    Default: "false"
 
 Conditions:
   PublicImages: !Equals [!Select [0, !Split ["/", !Ref ImageRepository]], public.ecr.aws]
-  MakeRepository: !Equals [!Ref KeptRepository, "false"]
 
 Resources:
-
-  # The code, never lost: kept when its stack is removed or fails to be made, and used by the next
-  Repository:
-    Type: AWS::CodeCommit::Repository
-    Condition: MakeRepository
-    DeletionPolicy: Retain
-    UpdateReplacePolicy: Retain
-    Properties:
-      RepositoryName: !Ref Application
-      RepositoryDescription: !Sub Code of ${Application}, kept by OfficeBuild
 
   Artifacts:
     Type: AWS::S3::Bucket
@@ -171,7 +155,7 @@ Resources:
                   - !Sub "arn:aws:s3:::${Application}-operations-*"
                   - !Sub "arn:aws:s3:::${Application}-operations-*/*"
                   - !Sub arn:aws:cloudformation:*:${AWS::AccountId}:stack/${Application}-operations/*
-                  - !If [MakeRepository, !GetAtt Repository.Arn, !Sub "arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Application}"]
+                  - !Sub "arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Application}"
               - Effect: Deny
                 Action: [iam:DeleteRolePermissionsBoundary, iam:CreateUser, iam:CreateAccessKey, iam:CreatePolicyVersion, iam:SetDefaultPolicyVersion]
                 Resource: "*"
@@ -193,7 +177,7 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: codecommit:GitPull
-                Resource: !If [MakeRepository, !GetAtt Repository.Arn, !Sub "arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Application}"]
+                Resource: !Sub "arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Application}"
               - Effect: Allow
                 Action: s3:GetObject
                 Resource: !Sub "${Artifacts.Arn}/*"
@@ -281,7 +265,7 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: codecommit:GitPull
-                Resource: !If [MakeRepository, !GetAtt Repository.Arn, !Sub "arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Application}"]
+                Resource: !Sub "arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Application}"
               - Effect: Allow
                 Action: s3:GetObject
                 Resource: !Sub "${Artifacts.Arn}/*"
@@ -401,7 +385,7 @@ Resources:
                   - codecommit:UploadArchive
                   - codecommit:GetUploadArchiveStatus
                   - codecommit:CancelUploadArchive
-                Resource: !If [MakeRepository, !GetAtt Repository.Arn, !Sub "arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Application}"]
+                Resource: !Sub "arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Application}"
               - Effect: Allow
                 Action: [s3:GetObject, s3:PutObject, s3:GetObjectVersion, s3:GetBucketVersioning, s3:GetBucketLocation]
                 Resource: [!GetAtt Artifacts.Arn, !Sub "${Artifacts.Arn}/*"]
@@ -423,8 +407,8 @@ Resources:
             - Name: Source
               ActionTypeId: { Category: Source, Owner: AWS, Provider: CodeCommit, Version: "1" }
               Configuration:
-                RepositoryName: !If [MakeRepository, !GetAtt Repository.Name, !Ref Application]
-                BranchName: main
+                RepositoryName: !Ref Application
+                BranchName: release
                 PollForSourceChanges: false
                 OutputArtifactFormat: CODEBUILD_CLONE_REF
               OutputArtifacts: [{ Name: Source }]
@@ -440,41 +424,6 @@ Resources:
               ActionTypeId: { Category: Build, Owner: AWS, Provider: CodeBuild, Version: "1" }
               Configuration: { ProjectName: !Ref Deploy }
               InputArtifacts: [{ Name: Source }]
-
-  TriggerRole:
-    Type: AWS::IAM::Role
-    Properties:
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Effect: Allow
-            Principal: { Service: events.amazonaws.com }
-            Action: sts:AssumeRole
-      Policies:
-        - PolicyName: start
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              - Effect: Allow
-                Action: codepipeline:StartPipelineExecution
-                Resource: !Sub arn:aws:codepipeline:${AWS::Region}:${AWS::AccountId}:${Pipeline}
-
-  # main moving starts the pipeline
-  Trigger:
-    Type: AWS::Events::Rule
-    Properties:
-      EventPattern:
-        source: [aws.codecommit]
-        detail-type: [CodeCommit Repository State Change]
-        resources: [!If [MakeRepository, !GetAtt Repository.Arn, !Sub "arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Application}"]]
-        detail:
-          event: [referenceCreated, referenceUpdated]
-          referenceType: [branch]
-          referenceName: [main]
-      Targets:
-        - Id: pipeline
-          Arn: !Sub arn:aws:codepipeline:${AWS::Region}:${AWS::AccountId}:${Pipeline}
-          RoleArn: !GetAtt TriggerRole.Arn
 
   # What the person's sign in takes day to day, for an hour at most
   NarrowRole:
@@ -495,14 +444,14 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: [codecommit:GitPull, codecommit:GitPush, codecommit:GetBranch, codecommit:GetRepository]
-                Resource: !If [MakeRepository, !GetAtt Repository.Arn, !Sub "arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Application}"]
+                Resource: !Sub "arn:aws:codecommit:${AWS::Region}:${AWS::AccountId}:${Application}"
               - Effect: Allow
                 Action: cloudformation:DescribeStacks
                 Resource:
                   - !Sub arn:aws:cloudformation:*:${AWS::AccountId}:stack/${Application}/*
                   - !Sub arn:aws:cloudformation:*:${AWS::AccountId}:stack/${Application}-*/*
               - Effect: Allow
-                # Starting a run again after a failed deploy, as OfficeAssistant tries three times
+                # Starting each run, of the release branch's commit, as nothing starts one on a push
                 Action: [codepipeline:GetPipelineState, codepipeline:GetPipelineExecution, codepipeline:ListPipelineExecutions, codepipeline:ListActionExecutions, codepipeline:StartPipelineExecution]
                 Resource: !Sub arn:aws:codepipeline:${AWS::Region}:${AWS::AccountId}:${Pipeline}
               - Effect: Allow
@@ -516,8 +465,6 @@ Outputs:
   Version:
     Description: Version of the operations stack, raised by OfficeBuild as it changes
     Value: "1"
-  CloneUrlHttp:
-    Value: !If [MakeRepository, !GetAtt Repository.CloneUrlHttp, !Sub "https://git-codecommit.${AWS::Region}.amazonaws.com/v1/repos/${Application}"]
   Pipeline:
     Value: !Ref Pipeline
   DeployRole:

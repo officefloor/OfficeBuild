@@ -25,7 +25,8 @@ import software.amazon.awssdk.regions.Region;
 
 /**
  * <p>
- * Pushes a branch to the application's CodeCommit repository with Git, signing
+ * Pushes, fetches and deletes a branch of the application's CodeCommit
+ * repository with Git, signing
  * in as AWS's <code>git-remote-codecommit</code> does, so no AWS command line
  * is needed and nothing long lived is kept.
  * <p>
@@ -66,9 +67,16 @@ public class CodePush {
 		NOT_FOUND,
 
 		/**
-		 * There is no repository, as the operations stack is not made.
+		 * Deleted, or not there to delete.
 		 */
-		NOT_SET_UP,
+		DELETED,
+
+		/**
+		 * CodeCommit answered there is no repository of the application's name:
+		 * never made, or deleted. Never answered when CodeCommit refuses, so a
+		 * fault of access is never taken as the code being gone.
+		 */
+		GONE,
 
 		/**
 		 * Failed for another reason.
@@ -184,6 +192,34 @@ public class CodePush {
 			}
 		}
 		return new Result(Status.FAILED, ran.said());
+	}
+
+	/**
+	 * Deletes a branch. One not there is already deleted.
+	 *
+	 * @param folder      Folder of a Git repository, to run Git in.
+	 * @param branch      Branch to delete in the repository.
+	 * @param repository  Address of the repository.
+	 * @param region      {@link Region} of the repository.
+	 * @param credentials {@link AwsCredentials}.
+	 * @param certificate Certificate to trust, such as AWS Emulator's, or
+	 *                    <code>null</code> for the system's.
+	 * @return {@link Result}.
+	 * @throws IOException If Git can not be run.
+	 */
+	public static Result delete(Path folder, String branch, URI repository, Region region, AwsCredentials credentials,
+			Path certificate) throws IOException {
+		Ran listed = git(folder, repository, region, credentials, certificate, "ls-remote", "--heads",
+				repository.toString(), "refs/heads/" + branch);
+		if (listed.exit() != 0) {
+			return new Result(Status.FAILED, listed.said());
+		}
+		if (!listed.said().contains("refs/heads/" + branch)) {
+			return new Result(Status.DELETED, listed.said());
+		}
+		Ran ran = git(folder, repository, region, credentials, certificate, "push", "--porcelain",
+				repository.toString(), ":refs/heads/" + branch);
+		return new Result((ran.exit() == 0) ? Status.DELETED : Status.FAILED, ran.said());
 	}
 
 	/**

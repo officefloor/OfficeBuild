@@ -3,6 +3,7 @@ package net.officefloor.build.deployer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
@@ -74,6 +75,16 @@ public class OperationsTest {
 	}
 
 	@Test
+	public void codeKeptApartAndDeployedOnlyWhenARunIsStarted() {
+		String template = Operations.template();
+		assertFalse(template.contains("AWS::CodeCommit::Repository"), "No stack holds the code");
+		assertFalse(template.contains("AWS::Events::Rule"), "A push starts no run");
+		assertTrue(template.contains("BranchName: " + Operations.RELEASE_BRANCH + "\n"), "Deploys the release branch");
+		assertTrue(template.contains("- Name: " + Operations.SOURCE_ACTION + "\n          Actions:\n            - Name: "
+				+ Operations.SOURCE_ACTION + "\n"), "A run names the commit of its source action");
+	}
+
+	@Test
 	public void templateVersionMatches() {
 		assertTrue(Operations.template().contains("  Version:\n    Description: Version of the operations stack, "
 				+ "raised by OfficeBuild as it changes\n    Value: \"" + Operations.VERSION + "\"\n"),
@@ -102,11 +113,12 @@ public class OperationsTest {
 
 			// Made
 			Map<String, String> outputs = deployer.ensureOperations("1.0.0", IMAGES);
+			assertTrue(progress.contains("Creating the repository " + APPLICATION), progress.toString());
 			assertTrue(progress.contains("Creating operations-test-operations"), progress.toString());
 			assertEquals(Operations.Status.current, deployer.operationsStatus());
 			assertEquals(String.valueOf(Operations.VERSION), outputs.get(Operations.VERSION_OUTPUT));
 			assertEquals(APPLICATION, outputs.get(Operations.PIPELINE_OUTPUT));
-			assertTrue(outputs.get(Operations.REPOSITORY_OUTPUT).endsWith("/" + APPLICATION), outputs.toString());
+			assertRepositoryNotTheStacks();
 
 			// The deploy project starts on the image of the application's version
 			try (CodeBuildClient codeBuild = emulator.client(CodeBuildClient.builder())) {
@@ -129,6 +141,7 @@ public class OperationsTest {
 			progress.clear();
 			deployer.ensureOperations("1.0.0", IMAGES);
 			assertTrue(progress.contains("operations-test-operations is current"), progress.toString());
+			assertFalse(progress.contains("Creating the repository " + APPLICATION), progress.toString());
 
 			// Pushed to its repository, not one of its own
 			Path project = directory.resolve("project");
@@ -167,23 +180,28 @@ public class OperationsTest {
 
 		// Made again, it uses the repository kept, with the code in it
 		try {
-			Map<String, String> again = deployer.ensureOperations("1.0.0", IMAGES);
-			assertEquals(Operations.Status.current, deployer.operationsStatus());
-			assertTrue(again.get(Operations.REPOSITORY_OUTPUT).endsWith("/" + APPLICATION), again.toString());
-			try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
-				assertTrue(cloudFormation
-						.describeStackResources((request) -> request.stackName(Operations.stackName(APPLICATION)))
-						.stackResources().stream().noneMatch((resource) -> "Repository".equals(resource.logicalResourceId())),
-						"Kept repository is not the stack's");
-			}
 			progress.clear();
 			deployer.ensureOperations("1.0.0", IMAGES);
-			assertTrue(progress.contains("operations-test-operations is current"), progress.toString());
+			assertEquals(Operations.Status.current, deployer.operationsStatus());
+			assertFalse(progress.contains("Creating the repository " + APPLICATION), progress.toString());
+			assertRepositoryNotTheStacks();
 			Path project = directory.resolve("project");
 			Files.writeString(project.resolve("README.md"), "Shop again");
 			DeployerTest.git(project, "add", "README.md");
 			DeployerTest.git(project, "-c", "user.name=Person", "-c", "user.email=person@example.com", "commit", "-q",
 					"-m", "Again");
+			assertEquals(CodePush.Status.PUSHED, deployer.push(project, "main").status());
+
+			// The repository deleted, with the stack current, is gone, then made again
+			try (CodeCommitClient codeCommit = emulator.client(CodeCommitClient.builder())) {
+				codeCommit.deleteRepository((request) -> request.repositoryName(APPLICATION));
+			}
+			assertEquals(CodePush.Status.GONE, deployer.push(project, "main").status());
+			assertEquals(CodePush.Status.GONE, deployer.fetch(project, "main").status());
+			progress.clear();
+			deployer.ensureOperations("1.0.0", IMAGES);
+			assertTrue(progress.contains("Creating the repository " + APPLICATION), progress.toString());
+			assertTrue(progress.contains("operations-test-operations is current"), progress.toString());
 			assertEquals(CodePush.Status.PUSHED, deployer.push(project, "main").status());
 		} finally {
 			try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
@@ -193,6 +211,24 @@ public class OperationsTest {
 			try (CodeCommitClient codeCommit = emulator.client(CodeCommitClient.builder())) {
 				codeCommit.deleteRepository((request) -> request.repositoryName(APPLICATION));
 			}
+		}
+	}
+
+	/**
+	 * Checks the repository is in the account, and not held by the operations
+	 * stack.
+	 */
+	private static void assertRepositoryNotTheStacks() {
+		try (CodeCommitClient codeCommit = emulator.client(CodeCommitClient.builder())) {
+			assertEquals(APPLICATION, codeCommit.getRepository((request) -> request.repositoryName(APPLICATION))
+					.repositoryMetadata().repositoryName());
+		}
+		try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
+			assertTrue(cloudFormation
+					.describeStackResources((request) -> request.stackName(Operations.stackName(APPLICATION)))
+					.stackResources().stream()
+					.noneMatch((resource) -> "AWS::CodeCommit::Repository".equals(resource.resourceType())),
+					"No stack holds the code");
 		}
 	}
 
@@ -229,11 +265,11 @@ public class OperationsTest {
 				assertEquals("ROLLBACK_COMPLETE", status);
 
 				// Made again, using the repository kept
-				Map<String, String> outputs = deployer.ensureOperations("1.0.0", IMAGES);
+				deployer.ensureOperations("1.0.0", IMAGES);
 				assertTrue(progress.contains("Removing " + stack + ", which failed to be created"),
 						progress.toString());
+				assertFalse(progress.contains("Creating the repository " + application), progress.toString());
 				assertEquals(Operations.Status.current, deployer.operationsStatus());
-				assertTrue(outputs.get(Operations.REPOSITORY_OUTPUT).endsWith("/" + application), outputs.toString());
 
 			} finally {
 				cloudFormation.deleteStack((request) -> request.stackName(stack));

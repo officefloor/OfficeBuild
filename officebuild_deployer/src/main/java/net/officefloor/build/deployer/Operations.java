@@ -78,7 +78,17 @@ public class Operations {
 
 	static final String VERSION_OUTPUT = "Version";
 
-	static final String REPOSITORY_OUTPUT = "CloneUrlHttp";
+	/**
+	 * Branch the pipeline deploys: the one release under way. A push to it
+	 * starts nothing, so each stage's commit is kept without being deployed, and
+	 * a run is started naming its commit.
+	 */
+	public static final String RELEASE_BRANCH = "release";
+
+	/**
+	 * Name of the pipeline's source action, whose commit a run is started with.
+	 */
+	static final String SOURCE_ACTION = "Source";
 
 	static final String PIPELINE_OUTPUT = "Pipeline";
 

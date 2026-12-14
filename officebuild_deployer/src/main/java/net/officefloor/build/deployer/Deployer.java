@@ -57,6 +57,7 @@ import software.amazon.awssdk.services.codepipeline.CodePipelineClientBuilder;
 import software.amazon.awssdk.services.codepipeline.model.ActionExecutionDetail;
 import software.amazon.awssdk.services.codepipeline.model.ActionExecutionStatus;
 import software.amazon.awssdk.services.codepipeline.model.PipelineExecutionSummary;
+import software.amazon.awssdk.services.codepipeline.model.SourceRevisionType;
 import software.amazon.awssdk.services.dsql.DsqlClient;
 import software.amazon.awssdk.services.iam.IamClient;
 import software.amazon.awssdk.services.iam.model.NoSuchEntityException;
@@ -365,22 +366,65 @@ public class Deployer {
 	 */
 
 	/**
-	 * Pushes a branch to the application's CodeCommit repository, in its
-	 * operations stack.
+	 * Makes the application's CodeCommit repository, where its code is kept,
+	 * when it is not in the account. No stack holds it, so removing or upgrading
+	 * a stack never touches the code. It is made before the operations stack,
+	 * whose pipeline runs from it. Needs the full rights of the person's sign
+	 * in.
+	 *
+	 * @return <code>true</code> if made, <code>false</code> if already there.
+	 */
+	public boolean ensureRepository() {
+		try (CodeCommitClient codeCommit = this.client(CodeCommitClient.builder(), this.configuration.region)) {
+			try {
+				codeCommit.getRepository((request) -> request.repositoryName(this.configuration.application));
+				return false;
+			} catch (software.amazon.awssdk.services.codecommit.model.RepositoryDoesNotExistException ex) {
+				this.configuration.progress.accept("Creating the repository " + this.configuration.application);
+				codeCommit.createRepository((request) -> request.repositoryName(this.configuration.application)
+						.repositoryDescription("Code of " + this.configuration.application + ", kept by OfficeBuild"));
+				return true;
+			}
+		}
+	}
+
+	/**
+	 * Pushes a branch to the application's CodeCommit repository.
 	 *
 	 * @param folder Folder of the Git repository.
 	 * @param branch Branch to push.
-	 * @return {@link CodePush.Result}, {@link CodePush.Status#NOT_SET_UP} if no
-	 *         operations stack.
+	 * @return {@link CodePush.Result}, {@link CodePush.Status#GONE} if there is
+	 *         no repository.
 	 * @throws Exception If fails to run Git.
 	 */
 	public CodePush.Result push(Path folder, String branch) throws Exception {
-		URI repository = this.operationsRepository();
+		URI repository = this.repository();
 		if (repository == null) {
-			return new CodePush.Result(CodePush.Status.NOT_SET_UP, "");
+			return new CodePush.Result(CodePush.Status.GONE, "");
 		}
 		this.configuration.progress.accept("Pushing " + branch + " of " + this.configuration.application);
 		return CodePush.push(folder, branch, repository, this.configuration.region,
+				this.configuration.access.getCredentials().resolveCredentials(),
+				this.configuration.access.getCertificate().orElse(null));
+	}
+
+	/**
+	 * Deletes a branch from the application's CodeCommit repository, such as
+	 * the release branch once released. One not there is deleted already.
+	 *
+	 * @param folder Folder of a Git repository, to run Git in.
+	 * @param branch Branch to delete.
+	 * @return {@link CodePush.Result}, {@link CodePush.Status#GONE} if there is
+	 *         no repository.
+	 * @throws Exception If fails to run Git.
+	 */
+	public CodePush.Result deleteBranch(Path folder, String branch) throws Exception {
+		URI repository = this.repository();
+		if (repository == null) {
+			return new CodePush.Result(CodePush.Status.GONE, "");
+		}
+		this.configuration.progress.accept("Deleting " + branch + " of " + this.configuration.application);
+		return CodePush.delete(folder, branch, repository, this.configuration.region,
 				this.configuration.access.getCredentials().resolveCredentials(),
 				this.configuration.access.getCertificate().orElse(null));
 	}
@@ -392,13 +436,14 @@ public class Deployer {
 	 *
 	 * @param folder Folder of the Git repository.
 	 * @param branch Branch to fetch.
-	 * @return {@link CodePush.Result}.
+	 * @return {@link CodePush.Result}, {@link CodePush.Status#GONE} if there is
+	 *         no repository.
 	 * @throws Exception If fails to run Git.
 	 */
 	public CodePush.Result fetch(Path folder, String branch) throws Exception {
-		URI repository = this.operationsRepository();
+		URI repository = this.repository();
 		if (repository == null) {
-			return new CodePush.Result(CodePush.Status.NOT_SET_UP, "");
+			return new CodePush.Result(CodePush.Status.GONE, "");
 		}
 		this.configuration.progress.accept("Fetching " + branch + " of " + this.configuration.application);
 		return CodePush.fetch(folder, branch, repository, this.configuration.region,
@@ -407,16 +452,14 @@ public class Deployer {
 	}
 
 	/**
-	 * Obtains the operations stack's repository.
+	 * Obtains the application's repository. Only CodeCommit's own answer that
+	 * it does not exist is taken as none: being refused, or any other failure,
+	 * is thrown, so a fault of access is never taken as the code being gone.
 	 *
-	 * @return Address to push to over HTTPS, or <code>null</code> if no
-	 *         operations stack.
+	 * @return Address to push to over HTTPS, or <code>null</code> if there is
+	 *         no repository.
 	 */
-	private URI operationsRepository() {
-		if (this.operationsOutputs().isEmpty()) {
-			return null;
-		}
-		// Asked of CodeCommit, as a repository kept from an earlier stack is not the stack's
+	private URI repository() {
 		try (CodeCommitClient codeCommit = this.client(CodeCommitClient.builder(), this.configuration.region)) {
 			URI announced = URI.create(codeCommit
 					.getRepository((request) -> request.repositoryName(this.configuration.application))
@@ -455,8 +498,9 @@ public class Deployer {
 	}
 
 	/**
-	 * Makes the operations stack, or upgrades an older one. Needs the full
-	 * rights of the person's sign in. One made by a newer OfficeBuild is never
+	 * Makes the operations stack, or upgrades an older one, first making the
+	 * code's repository it runs from if it is not there. Needs the full rights
+	 * of the person's sign in. One made by a newer OfficeBuild is never
 	 * changed.
 	 *
 	 * @param officebuildVersion Version of OfficeBuild the application names, so
@@ -471,6 +515,9 @@ public class Deployer {
 			throws Exception {
 		String name = Operations.stackName(this.configuration.application);
 		Operations.Status status = this.operationsStatus();
+		if (status != Operations.Status.newer) {
+			this.ensureRepository();
+		}
 		if (status == Operations.Status.current) {
 			this.configuration.progress.accept(name + " is current");
 			return this.operationsOutputs();
@@ -499,7 +546,7 @@ public class Deployer {
 		// Made with the person's own rights, never the deploy role
 		return this.deployStack(this.configuration.region, name, Operations.template(),
 				Map.of("Application", this.configuration.application, "ImageRepository", images, "DeployImage",
-						deployImage, "KeptRepository", String.valueOf(this.isRepositoryKept(name))),
+						deployImage),
 				null, null);
 	}
 
@@ -541,33 +588,6 @@ public class Deployer {
 			iam.putRolePolicy((request) -> request.roleName(name).policyName("no-data").policyDocument(denied));
 			iam.attachRolePolicy((request) -> request.roleName(name).policyArn(Operations.READ_ONLY_POLICY));
 			return arn;
-		}
-	}
-
-	/**
-	 * Indicates whether the code's repository is already in the account, apart
-	 * from the operations stack, kept as an earlier stack was removed or failed to
-	 * be made. The stack then uses it, as making it again would fail.
-	 *
-	 * @param name Name of the operations stack.
-	 * @return <code>true</code> if kept apart from the stack.
-	 */
-	private boolean isRepositoryKept(String name) {
-		try (CodeCommitClient codeCommit = this.client(CodeCommitClient.builder(), this.configuration.region)) {
-			codeCommit.getRepository((request) -> request.repositoryName(this.configuration.application));
-		} catch (software.amazon.awssdk.services.codecommit.model.RepositoryDoesNotExistException ex) {
-			return false;
-		}
-		try (CloudFormationClient cloudFormation = this.client(CloudFormationClient.builder(),
-				this.configuration.region)) {
-			software.amazon.awssdk.services.cloudformation.model.Stack existing = describe(cloudFormation, name);
-			if ((existing != null) && FAILED_TO_CREATE.contains(existing.stackStatusAsString())) {
-				return true; // the failed stack is removed first, keeping the repository
-			}
-			cloudFormation.describeStackResource((request) -> request.stackName(name).logicalResourceId("Repository"));
-			return false; // the stack's own
-		} catch (CloudFormationException ex) {
-			return true; // no stack, or a stack without it
 		}
 	}
 
@@ -664,19 +684,27 @@ public class Deployer {
 	}
 
 	/**
-	 * Starts a run of the pipeline, deploying <code>main</code> as it now is,
-	 * such as to try again after a failed deploy.
+	 * Starts a run of the pipeline, deploying a commit of the release branch,
+	 * as a push to it starts nothing.
 	 *
+	 * @param commit Commit to deploy, or <code>null</code> for the release
+	 *               branch as it now is.
 	 * @return Id of the run, or <code>null</code> if no operations stack.
 	 */
-	public String startRun() {
+	public String startRun(String commit) {
 		String pipeline = this.operationsOutputs().get(Operations.PIPELINE_OUTPUT);
 		if (pipeline == null) {
 			return null;
 		}
 		try (CodePipelineClient codePipeline = this.pipelineClient()) {
 			this.configuration.progress.accept("Starting " + pipeline);
-			return codePipeline.startPipelineExecution((request) -> request.name(pipeline)).pipelineExecutionId();
+			return codePipeline.startPipelineExecution((request) -> {
+				request.name(pipeline);
+				if (commit != null) {
+					request.sourceRevisions((revision) -> revision.actionName(Operations.SOURCE_ACTION)
+							.revisionType(SourceRevisionType.COMMIT_ID).revisionValue(commit));
+				}
+			}).pipelineExecutionId();
 		}
 	}
 
