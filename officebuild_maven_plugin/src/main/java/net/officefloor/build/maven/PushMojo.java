@@ -24,7 +24,9 @@ import tools.jackson.databind.ObjectMapper;
  * the release pipeline deploys the <code>release</code> branch only when a run
  * is started, with <code>officebuild:operations</code>. Given
  * <code>officebuild.delete</code>, the branch is deleted from the repository in
- * place of pushed, such as the release branch once released. The push is
+ * place of pushed, such as the release branch once released. Given
+ * <code>officebuild.force</code>, the branch replaces the repository's, as for
+ * a prototype's branch, which going back rewrites. The push is
  * signed from Java, so no AWS command line is needed.
  * <p>
  * The answer is written as one line, <code>OFFICEBUILD_PUSH</code> followed by
@@ -83,6 +85,14 @@ public class PushMojo extends AbstractMojo {
 	boolean delete;
 
 	/**
+	 * Whether the branch replaces the repository's, even losing what it has of
+	 * it that this has not, as for a prototype's branch, which going back
+	 * rewrites.
+	 */
+	@Parameter(property = "officebuild.force", defaultValue = "false")
+	boolean force;
+
+	/**
 	 * Directory of the project, within its Git repository.
 	 */
 	@Parameter(defaultValue = "${project.basedir}", readonly = true)
@@ -118,7 +128,8 @@ public class PushMojo extends AbstractMojo {
 		CodePush.Result result;
 		try {
 			Path folder = Path.of(this.baseDirectory.getPath());
-			result = this.delete ? deployer.deleteBranch(folder, this.branch) : deployer.push(folder, this.branch);
+			result = this.delete ? deployer.deleteBranch(folder, this.branch)
+					: deployer.push(folder, this.branch, this.force);
 		} catch (Exception ex) {
 			this.fail("failed", "Failed to push " + this.branch + ": " + ex.getMessage());
 			return;

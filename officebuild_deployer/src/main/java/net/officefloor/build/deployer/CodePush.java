@@ -180,8 +180,30 @@ public class CodePush {
 	 */
 	public static Result push(Path folder, String branch, URI repository, Region region, AwsCredentials credentials,
 			Path certificate) throws IOException {
+		return push(folder, branch, false, repository, region, credentials, certificate);
+	}
+
+	/**
+	 * Pushes a branch, replacing it in the repository when forced, as for a
+	 * prototype's branch that only this computer works on, which going back
+	 * rewrites.
+	 *
+	 * @param folder      Folder of the Git repository.
+	 * @param branch      Branch to push, to the same branch in the repository.
+	 * @param isForced    Whether to replace the branch, even losing what the
+	 *                    repository has of it that this has not.
+	 * @param repository  Address of the repository.
+	 * @param region      {@link Region} of the repository.
+	 * @param credentials {@link AwsCredentials}.
+	 * @param certificate Certificate to trust, such as AWS Emulator's, or
+	 *                    <code>null</code> for the system's.
+	 * @return {@link Result}.
+	 * @throws IOException If Git can not be run.
+	 */
+	public static Result push(Path folder, String branch, boolean isForced, URI repository, Region region,
+			AwsCredentials credentials, Path certificate) throws IOException {
 		Ran ran = git(folder, repository, region, credentials, certificate, "push", "--porcelain",
-				repository.toString(), "refs/heads/" + branch + ":refs/heads/" + branch);
+				repository.toString(), (isForced ? "+" : "") + "refs/heads/" + branch + ":refs/heads/" + branch);
 		if (ran.exit() == 0) {
 			return new Result(Status.PUSHED, ran.said());
 		}

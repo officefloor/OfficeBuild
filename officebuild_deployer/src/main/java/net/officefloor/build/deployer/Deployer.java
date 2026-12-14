@@ -398,12 +398,27 @@ public class Deployer {
 	 * @throws Exception If fails to run Git.
 	 */
 	public CodePush.Result push(Path folder, String branch) throws Exception {
+		return this.push(folder, branch, false);
+	}
+
+	/**
+	 * Pushes a branch to the application's CodeCommit repository, replacing it
+	 * there when forced.
+	 *
+	 * @param folder   Folder of the Git repository.
+	 * @param branch   Branch to push.
+	 * @param isForced Whether to replace the branch in the repository.
+	 * @return {@link CodePush.Result}, {@link CodePush.Status#GONE} if there is
+	 *         no repository.
+	 * @throws Exception If fails to run Git.
+	 */
+	public CodePush.Result push(Path folder, String branch, boolean isForced) throws Exception {
 		URI repository = this.repository();
 		if (repository == null) {
 			return new CodePush.Result(CodePush.Status.GONE, "");
 		}
 		this.configuration.progress.accept("Pushing " + branch + " of " + this.configuration.application);
-		return CodePush.push(folder, branch, repository, this.configuration.region,
+		return CodePush.push(folder, branch, isForced, repository, this.configuration.region,
 				this.configuration.access.getCredentials().resolveCredentials(),
 				this.configuration.access.getCertificate().orElse(null));
 	}

@@ -469,6 +469,17 @@ public class DeployerTest {
 					"-m", "Changed");
 			assertEquals(CodePush.Status.REJECTED, deployer.push(project, "main").status());
 
+			// Replaced when forced, as a prototype's branch is once rewritten
+			git(project, "branch", "change/1");
+			assertEquals(CodePush.Status.PUSHED, deployer.push(project, "change/1").status());
+			git(project, "-c", "user.name=Person", "-c", "user.email=person@example.com", "commit", "-q", "--amend",
+					"-m", "Rewritten");
+			git(project, "branch", "-f", "change/1");
+			assertEquals(CodePush.Status.REJECTED, deployer.push(project, "change/1").status());
+			assertEquals(CodePush.Status.PUSHED, deployer.push(project, "change/1", true).status());
+			assertEquals(CodePush.Status.FETCHED, deployer.fetch(other, "change/1").status());
+			assertEquals(git(project, "rev-parse", "change/1"), git(other, "rev-parse", CodePush.FETCHED_PREFIX + "change/1"));
+
 			// Another branch pushed, then deleted, and deleted again once not there
 			git(project, "branch", "release");
 			assertEquals(CodePush.Status.PUSHED, deployer.push(project, "release").status());
