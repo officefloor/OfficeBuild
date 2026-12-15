@@ -326,6 +326,33 @@ public class OfficeBuildToolsTest {
 	}
 
 	@Test
+	public void costsOnTheBillingPage() throws Exception {
+		Path file = this.folder.resolve("costs.json");
+		Files.writeString(file, "{\"status\":\"billing_page\",\"address\":\"https://settings.aws.com/billing\","
+				+ "\"read\":\"2026-12-15T09:00:00Z\"}");
+		RecordedMaven maven = new RecordedMaven();
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords).costsFile(file)
+				.costs();
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals("billing_page", outcome.getDetails().get("status"));
+		assertEquals("https://settings.aws.com/billing", outcome.getDetails().get("address"));
+		assertTrue(outcome.getMessage().contains("https://settings.aws.com/billing"), outcome.getMessage());
+		assertEquals(0, maven.arguments.size(), "AWS never asked");
+	}
+
+	@Test
+	public void costsNotRead() throws Exception {
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, new RecordedMaven(), this.passwords);
+		assertEquals("not_read", tools.costs().getDetails().get("status"), "No file given");
+		Path file = this.folder.resolve("costs.json");
+		assertEquals("not_read", tools.costsFile(file).costs().getDetails().get("status"), "Not yet kept");
+		Files.writeString(file, "{\"status\":\"not_read\",\"read\":\"2026-12-15T09:00:00Z\"}");
+		assertFalse(tools.costs().isSuccess(), "Read, but not offered");
+		Files.writeString(file, "half written");
+		assertEquals("not_read", tools.costs().getDetails().get("status"), "Unreadable");
+	}
+
+	@Test
 	public void deployedSaysWhatIsStillToDo() throws Exception {
 		Path deployed = this.folder.resolve("app/target/officebuild/production/deployed.json");
 		Files.createDirectories(deployed.getParent());

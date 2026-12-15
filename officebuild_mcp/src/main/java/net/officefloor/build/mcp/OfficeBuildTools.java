@@ -294,6 +294,12 @@ public class OfficeBuildTools {
 	 */
 	private volatile boolean withoutAws = false;
 
+	/**
+	 * File keeping the costs <code>officebuild:costs</code> read, or
+	 * <code>null</code> if none is kept.
+	 */
+	private volatile Path costsFile = null;
+
 	private final Path folder;
 
 	private final Maven maven;
@@ -455,6 +461,19 @@ public class OfficeBuildTools {
 	 */
 	public boolean isWithoutAws() {
 		return this.withoutAws;
+	}
+
+	/**
+	 * Reads the costs from the file <code>officebuild:costs</code> keeps them
+	 * in, so <code>costs</code> never asks AWS, and can cause no charge.
+	 *
+	 * @param costsFile File keeping the costs, or <code>null</code> if none is
+	 *                  kept.
+	 * @return <code>this</code>.
+	 */
+	public OfficeBuildTools costsFile(Path costsFile) {
+		this.costsFile = costsFile;
+		return this;
 	}
 
 	/**
@@ -748,6 +767,35 @@ public class OfficeBuildTools {
 			return new Outcome(false, String.valueOf(details.get("message")), details);
 		}
 		return new Outcome(true, mapper.writeValueAsString(details.get("rows")), details);
+	}
+
+	/**
+	 * Gives the account's costs, as <code>officebuild:costs</code> last kept
+	 * them. AWS is never asked, so no charge is caused. Answers
+	 * <code>billing_page</code>, with the <code>address</code> of AWS's Billing
+	 * page, for an account from AWS's new sign up, whose costs only the person
+	 * sees there, or <code>not_read</code>.
+	 *
+	 * @return {@link Outcome}.
+	 */
+	public Outcome costs() {
+		Path file = this.costsFile;
+		Map<String, Object> costs = null;
+		if ((file != null) && Files.isRegularFile(file)) {
+			try {
+				@SuppressWarnings("unchecked")
+				Map<String, Object> read = mapper.readValue(Files.readString(file), Map.class);
+				costs = read;
+			} catch (Exception ex) {
+				costs = null; // as if not read
+			}
+		}
+		if ((costs == null) || !"billing_page".equals(costs.get(STATUS))) {
+			return new Outcome(false, "The costs have not been read. They are read once connected to AWS",
+					Map.of(STATUS, "not_read"));
+		}
+		return new Outcome(true, "The costs are on AWS's Billing page, " + costs.get("address")
+				+ ", where only the person sees them. Send them there to look, and never guess a cost", costs);
 	}
 
 	/**

@@ -72,7 +72,9 @@ public class OfficeBuildMcp {
 	 *             serve prototyping, where tests never run and
 	 *             <code>check</code> is not offered, <code>--without-aws</code>
 	 *             to leave out the tools that reach AWS, as OfficeAssistant
-	 *             deploys itself, then the optional folder of
+	 *             deploys itself, <code>--costs FILE</code> to give the
+	 *             costs <code>officebuild:costs</code> keeps in that file,
+	 *             then the optional folder of
 	 *             the application's project.
 	 * @throws Exception If fails to start.
 	 */
@@ -83,6 +85,7 @@ public class OfficeBuildMcp {
 		boolean prototyping = false;
 		boolean withoutAws = false;
 		Path tests = null;
+		Path costs = null;
 		Path givenFolder = null;
 		for (int i = 0; i < args.length; i++) {
 			String argument = args[i];
@@ -118,6 +121,13 @@ public class OfficeBuildMcp {
 				tests = Path.of(args[++i]);
 			} else if (argument.startsWith("--tests=")) {
 				tests = Path.of(argument.substring("--tests=".length()));
+			} else if ("--costs".equals(argument)) {
+				if ((i + 1) >= args.length) {
+					throw new IllegalArgumentException("--costs needs the file officebuild:costs keeps the costs in");
+				}
+				costs = Path.of(args[++i]);
+			} else if (argument.startsWith("--costs=")) {
+				costs = Path.of(argument.substring("--costs=".length()));
 			} else if (argument.startsWith("-")) {
 				throw new IllegalArgumentException("Unknown option " + argument);
 			} else if (givenFolder != null) {
@@ -149,7 +159,7 @@ public class OfficeBuildMcp {
 		}
 		OfficeBuildTools tools = new OfficeBuildTools(folder, Maven.installed(), passwords, components, problems,
 				(other, otherProblems) -> startComponents(other, json, otherProblems)).recordRequests(requests).prototyping(prototyping)
-				.withoutAws(withoutAws);
+				.withoutAws(withoutAws).costsFile(costs);
 		if (tests != null) {
 			try {
 				tools.testProgress(new TestProgress(tests), TestProgress.CHANGE);
@@ -527,6 +537,13 @@ public class OfficeBuildMcp {
 						(arguments, asker, progress, exchange) -> tools.usage(string(arguments.get("query")),
 								(arguments.get("days") instanceof Number) ? ((Number) arguments.get("days")).intValue()
 										: null)),
+				tool(json, "costs", "The account's running costs",
+						"Gives what the application's AWS account costs to run, as last read, never asking AWS, so causing no charge."
+								+ " billing_page means the account is from AWS's new sign up, whose costs only the person sees,"
+								+ " on AWS's Billing page at the address given: send them there, and never guess a cost."
+								+ " not_read means the costs have not been read, as AWS is not yet connected.",
+						"{\"type\":\"object\",\"properties\":{}}",
+						(arguments, asker, progress, exchange) -> tools.costs()),
 				tool(json, "list_components", "List the components",
 						"Lists the components the application can be made from, such as sign in, storing data, files and email."
 								+ " Use a component rather than writing your own, as each is tested, runs locally and deploys to AWS."

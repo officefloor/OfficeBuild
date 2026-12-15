@@ -387,6 +387,18 @@ AWS Emulator, tried on 11 December 2026, makes every resource the stack holds, k
 
 **The build image** is built by `build-image/build.sh`, from `build-image/Dockerfile`, with the same fixed versions as OfficeAssistant's image, tagged `public.ecr.aws/officefloor/officebuild:<platform version>`. It fills Maven's repository and pnpm's store by building the template's application at that version, so it holds what the platform names, about 1 GB. A deploy fetches only what an application adds, preferring what the image holds. Until step 17 publishes the platform, it takes the parts built on this computer from the local Maven repository, or `OFFICEBUILD_M2`, with the version of OfficeFloor OfficeCloud names, and the local registry. `build-local.sh` builds it, for OfficeBootstrap's build test. Step 17's release job builds and publishes it.
 
+### Running costs
+
+Built on 15 December 2026, for step 15 of Building it in OfficeAssistant's `docs/lifecycle.md`, as its Running costs says. Only the part for an account from AWS's new sign up is built so far.
+
+`officebuild:costs` reads the account's costs and keeps them in a file, `-Dofficebuild.costsFile`, `~/.officebuild/costs.json` by default, written whole so a reader never sees half. The costs are the whole account's, so it needs no project. It answers one line, `OFFICEBUILD_COSTS` and its JSON: `billing_page`, with the `address` of AWS's Billing page, or `not_read`. Failing, `not_connected` or `failed`, and nothing is kept.
+
+**An account from the new sign up** keeps its costs on AWS's Billing page, `https://settings.aws.com/billing`, above the account, where nothing inside it may read them. Its person signs in as `AccountFullAccessRole`, which `Costs.isNewSignUp` knows from who signed in, asked of STS, which needs no rights and costs nothing. So the goal is run with the full sign in, as a narrow role taken from it hides who signed in. Any other account answers `not_read` until the rest of step 15 reads its Budget.
+
+**The MCP tool `costs`** reads only the file, given with `--costs FILE`, so the AI never asks AWS and can cause no charge. It is offered even with `--without-aws`. It answers the kept `billing_page`, saying to send the person to the page and never guess a cost, or `not_read` when nothing is kept, or what is kept is unreadable or not read.
+
+Tried on 15 December 2026 in two real accounts from the new sign up: both answered `billing_page`.
+
 ### Open questions
 
 * Whether the goal to create an application from the template is also offered without a project, as `mvn net.officefloor.build:officebuild-maven-plugin:create`, for developers.
