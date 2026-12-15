@@ -1,11 +1,16 @@
 package net.officefloor.build.deployer;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sts.StsClient;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * <p>
@@ -67,13 +72,14 @@ public final class Costs {
 	}
 
 	/**
-	 * Obtains the costs of who signed in.
+	 * Obtains the costs of who signed in, as when who signed in is already
+	 * known, such as from the sign in itself.
 	 *
 	 * @param principal Who signed in, as an ARN.
 	 * @param now       Time read.
 	 * @return Costs, with <code>status</code>.
 	 */
-	static Map<String, Object> of(String principal, Instant now) {
+	public static Map<String, Object> of(String principal, Instant now) {
 		Map<String, Object> costs = new LinkedHashMap<>();
 		if (isNewSignUp(principal)) {
 			costs.put("status", BILLING_PAGE);
@@ -84,6 +90,27 @@ public final class Costs {
 		costs.put("read", now.toString());
 		return costs;
 	}
+
+	/**
+	 * Keeps the costs in a file, written whole, so a reader never sees half.
+	 *
+	 * @param file  File.
+	 * @param costs Costs.
+	 * @throws IOException If fails to write.
+	 */
+	public static void keep(Path file, Map<String, Object> costs) throws IOException {
+		Path absolute = file.toAbsolutePath();
+		Files.createDirectories(absolute.getParent());
+		Path written = Files.createTempFile(absolute.getParent(), "costs", ".json");
+		try {
+			Files.writeString(written, mapper.writeValueAsString(costs));
+			Files.move(written, absolute, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+		} finally {
+			Files.deleteIfExists(written);
+		}
+	}
+
+	private static final ObjectMapper mapper = new ObjectMapper();
 
 	/**
 	 * All static.

@@ -1,9 +1,6 @@
 package net.officefloor.build.maven;
 
 import java.io.File;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -81,11 +78,7 @@ public class CostsMojo extends AbstractMojo {
 		Map<String, Object> costs;
 		try {
 			costs = Costs.read(access, Instant.now());
-			Path file = this.costsFile.toPath().toAbsolutePath();
-			Files.createDirectories(file.getParent());
-			Path written = Files.createTempFile(file.getParent(), "costs", ".json");
-			Files.writeString(written, mapper.writeValueAsString(costs));
-			Files.move(written, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+			Costs.keep(this.costsFile.toPath(), costs);
 		} catch (Exception ex) {
 			this.fail("failed", "Failed to read the costs: " + ex.getMessage());
 			return;

@@ -4,10 +4,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Tests the {@link Costs}.
@@ -40,6 +43,19 @@ public class CostsTest {
 				NOW);
 		assertEquals(Map.of("status", "billing_page", "address", "https://settings.aws.com/billing", "read",
 				"2026-12-15T09:00:00Z"), costs);
+	}
+
+	@Test
+	public void keptWhole(@TempDir Path folder) throws Exception {
+		Path file = folder.resolve("settings/.officebuild/costs.json");
+		Costs.keep(file, Costs.of("arn:aws:sts::123456789012:assumed-role/AccountFullAccessRole/person", NOW));
+		assertEquals("{\"status\":\"billing_page\",\"address\":\"https://settings.aws.com/billing\","
+				+ "\"read\":\"2026-12-15T09:00:00Z\"}", Files.readString(file));
+		Costs.keep(file, Costs.of(null, NOW));
+		assertEquals("{\"status\":\"not_read\",\"read\":\"2026-12-15T09:00:00Z\"}", Files.readString(file));
+		try (var left = Files.list(file.getParent())) {
+			assertEquals(1, left.count(), "Nothing left half written");
+		}
 	}
 
 	@Test
