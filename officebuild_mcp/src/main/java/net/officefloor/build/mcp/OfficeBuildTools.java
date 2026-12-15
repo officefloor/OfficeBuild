@@ -108,6 +108,11 @@ public class OfficeBuildTools {
 	static final String INVESTIGATE_ANSWER = "OFFICEBUILD_INVESTIGATE ";
 
 	/**
+	 * Start of the line <code>officebuild:costs</code> answers.
+	 */
+	static final String COSTS_ANSWER = "OFFICEBUILD_COSTS ";
+
+	/**
 	 * Start of the answer's line of <code>officebuild:catalogue</code> and
 	 * <code>officebuild:add</code>, as
 	 * <code>AbstractCatalogueMojo.ANSWER_LINE</code>.
@@ -1544,6 +1549,27 @@ public class OfficeBuildTools {
 		Map<String, Object> details = new LinkedHashMap<>(answer);
 		return isSuccess.test(details) ? new Outcome(true, done + project.getApplication(), details)
 				: new Outcome(false, String.valueOf(details.get("message")), details);
+	}
+
+	/**
+	 * Reads the account's costs and keeps them in the file
+	 * <code>officebuild.costsFile</code> names, as
+	 * <code>officebuild:costs</code> answers, for {@link #costs()} to read.
+	 * Sign in fully, as a narrow role hides which sign up made the account.
+	 *
+	 * @param profile    AWS profile to sign in with, or <code>null</code>.
+	 * @param properties Build properties.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with its <code>status</code>:
+	 *         <code>billing_page</code>, <code>not_read</code>,
+	 *         <code>not_connected</code> or <code>failed</code>.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome readCosts(String profile, Map<String, String> properties, Consumer<String> progress)
+			throws Exception {
+		return this.answered("costs", COSTS_ANSWER, profile, properties, progress,
+				(answer) -> !answer.containsKey("message"), "Read the costs of the account of ",
+				"Reading the costs of ");
 	}
 
 	/**

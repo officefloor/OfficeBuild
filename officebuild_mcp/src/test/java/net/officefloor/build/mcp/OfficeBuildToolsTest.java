@@ -341,6 +341,28 @@ public class OfficeBuildToolsTest {
 	}
 
 	@Test
+	public void readsTheCosts() throws Exception {
+		RecordedMaven maven = new RecordedMaven().answer(0, "[INFO] OFFICEBUILD_COSTS {\"status\":\"billing_page\","
+				+ "\"address\":\"https://settings.aws.com/billing\",\"read\":\"2026-12-15T09:00:00Z\"}");
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords).readCosts(null,
+				Map.of("officebuild.costsFile", "/home/assistant/.officebuild/costs.json"), this.progress::add);
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals("billing_page", outcome.getDetails().get("status"));
+		assertEquals(List.of("-B", "-pl", "app", OfficeBuildTools.PLUGIN + ":costs",
+				"-Dofficebuild.costsFile=/home/assistant/.officebuild/costs.json"), maven.arguments.get(0));
+	}
+
+	@Test
+	public void readingTheCostsNotConnected() throws Exception {
+		RecordedMaven maven = new RecordedMaven().answer(1, "[INFO] OFFICEBUILD_COSTS {\"status\":\"not_connected\","
+				+ "\"message\":\"Not signed in to AWS. Connect to AWS, then try again\"}");
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords).readCosts(null,
+				Map.of(), this.progress::add);
+		assertFalse(outcome.isSuccess());
+		assertEquals("not_connected", outcome.getDetails().get("status"));
+	}
+
+	@Test
 	public void costsNotRead() throws Exception {
 		OfficeBuildTools tools = new OfficeBuildTools(this.folder, new RecordedMaven(), this.passwords);
 		assertEquals("not_read", tools.costs().getDetails().get("status"), "No file given");
