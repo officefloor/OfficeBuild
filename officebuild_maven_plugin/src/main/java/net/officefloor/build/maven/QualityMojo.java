@@ -22,7 +22,9 @@ import net.officefloor.build.quality.WebQuality;
  * <p>
  * Checks the quality of a module's code: its Java with PMD, and, when it holds
  * a <code>package.json</code>, its front end, formatted with Prettier then
- * checked with ESLint.
+ * checked with ESLint, and, when it holds database migrations in
+ * <code>src/main/resources/db/migration</code>, that they hold only what Aurora
+ * DSQL accepts, with AWS's dsql-lint.
  * <p>
  * The rules are OfficeBuild's, never the application's, so it has no settings
  * and can not be skipped. Each problem is written as an error, with its file,
@@ -37,6 +39,11 @@ public class QualityMojo extends AbstractMojo {
 	 * Front end's description, which makes a module a front end.
 	 */
 	public static final String PACKAGE = "package.json";
+
+	/**
+	 * Folder of the database's migrations, which Flyway runs.
+	 */
+	public static final String MIGRATIONS = "src/main/resources/db/migration";
 
 	@Parameter(defaultValue = "${project}", readonly = true)
 	MavenProject project;
@@ -77,15 +84,24 @@ public class QualityMojo extends AbstractMojo {
 			}
 
 			// The front end
+			WebQuality web = null;
 			if (Files.isRegularFile(base.resolve(PACKAGE))) {
-				WebQuality web = (this.webQuality != null) ? this.webQuality
-						: WebQuality.install(Path.of(System.getProperty("user.home")), WebQuality.PROCESSES,
-								getLog()::info);
+				web = this.web();
 				getLog().info("Formatting and checking the quality of the front end's code");
 				WebQuality.Answer answer = web.check(from, base);
 				for (String formatted : answer.formatted()) {
 					getLog().info("Formatted " + formatted);
 				}
+				problems.addAll(answer.problems());
+				more += answer.more();
+			}
+
+			// The database's migrations
+			Path migrations = base.resolve(MIGRATIONS);
+			if (Files.isDirectory(migrations)) {
+				web = (web != null) ? web : this.web();
+				getLog().info("Checking the database's migrations hold only what Aurora DSQL accepts");
+				WebQuality.Answer answer = web.migrations(from, migrations);
 				problems.addAll(answer.problems());
 				more += answer.more();
 			}
@@ -108,6 +124,17 @@ public class QualityMojo extends AbstractMojo {
 		}
 		throw new MojoFailureException(
 				"The quality of the code did not pass, with " + (problems.size() + more) + " problems to fix");
+	}
+
+	/**
+	 * Obtains the checker, installing it if not yet installed.
+	 *
+	 * @return {@link WebQuality}.
+	 * @throws Exception If fails to install it.
+	 */
+	private WebQuality web() throws Exception {
+		return (this.webQuality != null) ? this.webQuality
+				: WebQuality.install(Path.of(System.getProperty("user.home")), WebQuality.PROCESSES, getLog()::info);
 	}
 
 }
