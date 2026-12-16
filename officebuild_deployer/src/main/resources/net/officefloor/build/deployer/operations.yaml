@@ -116,6 +116,10 @@ Resources:
               - Effect: Allow
                 Action: lambda:*
                 Resource: !Sub arn:aws:lambda:*:${AWS::AccountId}:function:${Application}-*
+              # The schedule keeping each function's snapshot
+              - Effect: Allow
+                Action: events:*
+                Resource: !Sub arn:aws:events:*:${AWS::AccountId}:rule/${Application}-*
               - Effect: Allow
                 Action: logs:*
                 Resource: !Sub arn:aws:logs:*:${AWS::AccountId}:log-group:/aws/lambda/${Application}-*
