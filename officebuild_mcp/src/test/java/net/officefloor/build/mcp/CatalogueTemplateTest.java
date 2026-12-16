@@ -44,7 +44,7 @@ public class CatalogueTemplateTest {
 					(List<Map<String, Object>>) listed.getDetails().get("components"));
 			assertEquals("direct", components.get("hosting").get("used"));
 			assertEquals(true, components.get("hosting").get("fromPlatform"));
-			for (String name : List.of("authentication", "key-value-store", "email", "storage")) {
+			for (String name : List.of("authentication", "key-value-store", "database", "email", "storage")) {
 				assertEquals("no", components.get(name).get("used"), name);
 			}
 			assertTrue(((List<Object>) components.get("authentication").get("services")).contains("Amazon Cognito"));
