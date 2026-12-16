@@ -326,6 +326,11 @@ Resources:
               - Effect: Allow
                 Action: [ses:PutAccountSuppressionAttributes, ses:GetEmailIdentity, ses:CreateEmailIdentity]
                 Resource: "*"
+              # The work after deployment: the database's migrations, applied as its admin, to the
+              # application's cluster here or in us-east-1, named by AWS
+              - Effect: Allow
+                Action: dsql:DbConnectAdmin
+                Resource: !Sub arn:aws:dsql:*:${AWS::AccountId}:cluster/*
               # Never the operations stack or its bucket, apart from reading the code the pipeline gives it,
               # as the Artifacts bucket is named after the stack
               - Effect: Deny
