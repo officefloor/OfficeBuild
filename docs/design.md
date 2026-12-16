@@ -224,6 +224,8 @@ So the template must already name the platform's plugin. Seeding refuses one tha
 
 **The platform is locked to a template release.** In development it names the template's snapshot, built from `main`. As the platform is released, its release job stamps in the template's latest release tag, `PlatformTemplateTest` checks that release agrees, and the commit tagged holds the stamp. So each platform version seeds one template version, which reaches people only as OfficeAssistant's image moves to that platform. The template is released before OfficeBuild, as the platform takes its latest release.
 
+Still open: in development the platform names the template's version on `main`, `1.0.0-SNAPSHOT`. Once the template is first released, its `main` moves to the next snapshot, and the platform's development `template-version` must move with it, or `PlatformTemplateTest` finds no template, here and in CI. The release job keeps the development value it found. It could instead take the template's version on `main`, or the platform could read it from OfficeTemplate as it builds.
+
 The AWS Region is set at the first release, when the AI suggests the one nearest the person's customers and the person confirms it.
 
 Every component's MCP server, such as `officecloud-vite-mcp` for front ends, is installed in OfficeAssistant's image at fixed versions, never fetched or installed by the application, so a newly seeded application can be built before its packages are installed.
