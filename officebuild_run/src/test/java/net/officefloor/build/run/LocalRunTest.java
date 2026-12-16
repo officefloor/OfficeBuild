@@ -1,6 +1,7 @@
 package net.officefloor.build.run;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -32,6 +33,12 @@ import net.officefloor.cloud.cloudformation.ComponentDefinition;
 import net.officefloor.cloud.cloudformation.FrontDoor;
 import net.officefloor.cloud.cloudformation.SeedType;
 import net.officefloor.cloud.cloudformation.SessionLookupType;
+import net.officefloor.cloud.database.DatabaseSeedType;
+import net.officefloor.cloud.database.DsqlDataSource;
+import net.officefloor.cloud.database.DsqlDeployment;
+import net.officefloor.cloud.database.MigrateDeploymentType;
+import net.officefloor.cloud.database.Migrations;
+import net.officefloor.cloud.database.local.LocalDatabase;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
@@ -91,7 +98,21 @@ public class LocalRunTest {
 	 * it.
 	 */
 	private static RunDescription application(Path directory, boolean isFailOpen) throws Exception {
+		return application(directory, isFailOpen, null);
+	}
+
+	/**
+	 * Makes the application, with a database of these migrations when given.
+	 */
+	private static RunDescription application(Path directory, boolean isFailOpen, Map<String, Object> migrations)
+			throws Exception {
 		CloudFormationTemplate main = new CloudFormationTemplate();
+		if (migrations != null) {
+			DsqlDeployment.describe(main, "database", DsqlDataSource.ADMIN_USERNAME);
+			MigrateDeploymentType.describe(main, "database", DsqlDataSource.ADMIN_USERNAME,
+					Migrations.load(migrations));
+			DatabaseSeedType.describe(main, "database");
+		}
 		main.addResource("LogGroupApp", "AWS::Logs::LogGroup",
 				Map.of("LogGroupName", CloudFormationTemplate.sub("/aws/lambda/${AWS::StackName}-app")));
 		main.addResource("Table", "AWS::DynamoDB::Table",
@@ -234,6 +255,69 @@ public class LocalRunTest {
 				() -> LocalRun.start(configuration(directory, true, null, new ArrayList<>())));
 		assertEquals(LocalRun.Status.APPLICATION_NOT_STARTED, failure.getStatus());
 		assertTrue(failure.getMessage().contains("Told to fail"), failure.getMessage());
+	}
+
+	@UsesAwsEmulatorTest
+	public void runsWithDatabase(@TempDir Path directory) throws Exception {
+		Map<String, Object> migrations = Map.of("V1__create_item.sql",
+				"CREATE TABLE item (id UUID PRIMARY KEY, name TEXT);", "V2__index_name.sql",
+				"CREATE INDEX ASYNC item_name ON item (name);");
+		Files.createDirectories(directory.resolve("seed/database"));
+		Files.writeString(directory.resolve("seed/database/items.sql"),
+				"INSERT INTO item (id, name) VALUES ('00000000-0000-0000-0000-000000000001', 'Tea');");
+		int databasePort = EMULATOR_PORT - LocalRun.DATABASE_PORT_OFFSET;
+		LocalDatabase.stop(databasePort);
+		List<String> progress = new ArrayList<>();
+		LocalRun.Configuration configuration = application(directory, false, migrations)
+				.configure(directory.resolve("work"), progress::add)
+				.emulator(AwsEmulator.getConfiguredMode(), EMULATOR_PORT).port(0);
+		try {
+			for (int run = 0; run < 2; run++) {
+				try (LocalRun started = LocalRun.start(configuration)) {
+
+					// Told where the database is
+					assertEquals("127.0.0.1:" + databasePort, get(started, "/api/database"));
+
+					// Migrated, then seeded, afresh for each run
+					try (java.sql.Connection connection = LocalDatabase
+							.ensureRunning(LocalDatabase.getConfiguredMode(), databasePort, Duration.ofSeconds(30),
+									(message) -> {
+									})
+							.getConnection()) {
+						java.sql.ResultSet rs = connection.createStatement().executeQuery("SELECT name FROM item");
+						assertTrue(rs.next(), "Seeded");
+						assertEquals("Tea", rs.getString(1));
+						assertFalse(rs.next(), "Seeded once: " + progress);
+						rs = connection.createStatement()
+								.executeQuery("SELECT 1 FROM pg_indexes WHERE indexname = 'item_name'");
+						assertTrue(rs.next(), "Index made without ASYNC");
+					}
+					assertTrue(progress.contains("Applied migration V2__index_name.sql"), progress.toString());
+				}
+				progress.clear();
+			}
+		} finally {
+			LocalDatabase.stop(databasePort);
+		}
+	}
+
+	@UsesAwsEmulatorTest
+	public void migrationNotApplied(@TempDir Path directory) throws Exception {
+		Map<String, Object> migrations = Map.of("V1__create_item.sql",
+				"CREATE TABLE item (id UUID PRIMARY KEY);\nALTER TABLE item ADD COLUMN name TEXT;");
+		int databasePort = EMULATOR_PORT - LocalRun.DATABASE_PORT_OFFSET;
+		try {
+			LocalRun.RunFailure failure = assertThrows(LocalRun.RunFailure.class,
+					() -> LocalRun.start(application(directory, false, migrations)
+							.configure(directory.resolve("work"), (message) -> {
+							}).emulator(AwsEmulator.getConfiguredMode(), EMULATOR_PORT).port(0)));
+			assertEquals(LocalRun.Status.MIGRATION_NOT_APPLIED, failure.getStatus());
+			assertEquals("migration_refused", failure.getReason());
+			assertTrue(failure.getMessage().startsWith("Migration V1__create_item.sql on line 2 holds more than one"),
+					failure.getMessage());
+		} finally {
+			LocalDatabase.stop(databasePort);
+		}
 	}
 
 	@UsesAwsEmulatorTest

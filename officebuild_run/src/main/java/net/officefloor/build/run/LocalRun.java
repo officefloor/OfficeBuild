@@ -22,6 +22,10 @@ import net.officefloor.cloud.awsemulator.AwsEmulator;
 import net.officefloor.cloud.awsemulator.lambda.FunctionInvoker;
 import net.officefloor.cloud.awsemulator.lambda.LocalFunctionUrl;
 import net.officefloor.cloud.cloudformation.SessionLookupType;
+import net.officefloor.cloud.database.DatabaseConnect;
+import net.officefloor.cloud.database.DsqlDeployment;
+import net.officefloor.cloud.database.MigrationException;
+import net.officefloor.cloud.database.local.LocalDatabase;
 import software.amazon.awssdk.awscore.client.builder.AwsClientBuilder;
 import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
 import software.amazon.awssdk.regions.Region;
@@ -62,9 +66,21 @@ public class LocalRun implements AutoCloseable {
 		EMULATOR_NOT_STARTED,
 
 		/**
+		 * The database standing in for DSQL did not start.
+		 */
+		DATABASE_NOT_STARTED,
+
+		/**
 		 * The application's stacks did not deploy to the emulator.
 		 */
 		DEPLOY_FAILED,
+
+		/**
+		 * The database's migrations were not applied, as written. The
+		 * {@link RunFailure#getReason()} says why, such as
+		 * <code>migration_refused</code>, and the message what to correct.
+		 */
+		MIGRATION_NOT_APPLIED,
 
 		/**
 		 * The seed data did not load, as written. The message says what to
@@ -106,9 +122,16 @@ public class LocalRun implements AutoCloseable {
 
 		private final Status status;
 
+		private final String reason;
+
 		private RunFailure(Status status, String message, Throwable cause) {
+			this(status, null, message, cause);
+		}
+
+		private RunFailure(Status status, String reason, String message, Throwable cause) {
 			super(message, cause);
 			this.status = status;
+			this.reason = reason;
 		}
 
 		/**
@@ -118,6 +141,17 @@ public class LocalRun implements AutoCloseable {
 		 */
 		public Status getStatus() {
 			return this.status;
+		}
+
+		/**
+		 * Obtains the fixed reason within the status, such as
+		 * <code>migration_refused</code> for
+		 * {@link Status#MIGRATION_NOT_APPLIED}.
+		 *
+		 * @return Reason, or <code>null</code> if none.
+		 */
+		public String getReason() {
+			return this.reason;
 		}
 	}
 
@@ -145,6 +179,14 @@ public class LocalRun implements AutoCloseable {
 		AwsEmulator.Mode emulatorMode = AwsEmulator.Mode.AUTO;
 
 		int emulatorPort = RUN_EMULATOR_PORT;
+
+		LocalDatabase.Mode databaseMode = LocalDatabase.getConfiguredMode();
+
+		/**
+		 * Port of the database, or 0 for the emulator's less
+		 * {@link LocalRun#DATABASE_PORT_OFFSET}.
+		 */
+		int databasePort = 0;
 
 		int port = DEFAULT_PORT;
 
@@ -234,6 +276,22 @@ public class LocalRun implements AutoCloseable {
 		}
 
 		/**
+		 * Specifies how the database standing in for DSQL runs, when the
+		 * application has one. By default it is as configured, on the
+		 * emulator's port less {@link LocalRun#DATABASE_PORT_OFFSET}, so each
+		 * emulator has its own.
+		 *
+		 * @param mode {@link LocalDatabase.Mode}.
+		 * @param port Port of the database.
+		 * @return <code>this</code>.
+		 */
+		public Configuration database(LocalDatabase.Mode mode, int port) {
+			this.databaseMode = mode;
+			this.databasePort = port;
+			return this;
+		}
+
+		/**
 		 * Specifies the port the application is on.
 		 *
 		 * @param port Port, or 0 for any free port.
@@ -297,6 +355,17 @@ public class LocalRun implements AutoCloseable {
 	public static final int TEST_EMULATOR_PORT = 9597;
 
 	/**
+	 * How far below the emulator's port the database standing in for DSQL is,
+	 * such as 5497 for the emulator on 9497.
+	 */
+	public static final int DATABASE_PORT_OFFSET = 4000;
+
+	/**
+	 * Longest to wait for the database to start.
+	 */
+	private static final java.time.Duration DATABASE_TIMEOUT = java.time.Duration.ofMinutes(1);
+
+	/**
 	 * Longest to wait for the emulator to start.
 	 */
 	private static final java.time.Duration EMULATOR_TIMEOUT = java.time.Duration.ofMinutes(2);
@@ -339,6 +408,12 @@ public class LocalRun implements AutoCloseable {
 
 	private AwsEmulator emulator;
 
+	/**
+	 * Database standing in for DSQL, or <code>null</code> if the application has
+	 * none.
+	 */
+	private LocalDatabase database;
+
 	private CloudWatchLogsClient logs;
 
 	private LogGroupWriter logGroup;
@@ -377,6 +452,19 @@ public class LocalRun implements AutoCloseable {
 		} catch (Exception ex) {
 			throw new RunFailure(Status.APPLICATION_NOT_STARTED, "No free port: " + ex.getMessage(), ex);
 		}
+		// The database standing in for DSQL, kept running, emptied for each run
+		try {
+			if (Deployer.isUsing(config.deployment, DsqlDeployment.CLUSTER_TYPE)) {
+				int databasePort = (config.databasePort > 0) ? config.databasePort
+						: config.emulatorPort - DATABASE_PORT_OFFSET;
+				this.database = LocalDatabase.ensureRunning(config.databaseMode, databasePort, DATABASE_TIMEOUT,
+						config.progress);
+				this.database.clear();
+			}
+		} catch (Exception ex) {
+			throw new RunFailure(Status.DATABASE_NOT_STARTED, "The database did not start: " + ex.getMessage(), ex);
+		}
+
 		Deployer.LocalResult deployed;
 		try {
 			try {
@@ -384,6 +472,11 @@ public class LocalRun implements AutoCloseable {
 			} catch (Deployer.SeedNotLoadedException ex) {
 				throw ex;
 			} catch (Exception ex) {
+				MigrationException migration = migrationCause(ex);
+				if (migration != null) {
+					throw new RunFailure(Status.MIGRATION_NOT_APPLIED, migration.getReason().getStatus(),
+							migration.getMessage(), migration);
+				}
 
 				// Clean, so nothing left before decides what is tried
 				config.progress.accept("Starting AWS Emulator afresh, as " + ex.getMessage());
@@ -394,6 +487,9 @@ public class LocalRun implements AutoCloseable {
 					throw new RunFailure(Status.EMULATOR_NOT_STARTED,
 							"AWS Emulator did not start: " + restartFailure.getMessage(), restartFailure);
 				}
+				if (this.database != null) {
+					this.database.clear();
+				}
 				deployed = this.deploy();
 			}
 		} catch (Deployer.SeedNotLoadedException ex) {
@@ -401,6 +497,11 @@ public class LocalRun implements AutoCloseable {
 		} catch (RunFailure ex) {
 			throw ex;
 		} catch (Exception ex) {
+			MigrationException migration = migrationCause(ex);
+			if (migration != null) {
+				throw new RunFailure(Status.MIGRATION_NOT_APPLIED, migration.getReason().getStatus(),
+						migration.getMessage(), migration);
+			}
 			throw new RunFailure(Status.DEPLOY_FAILED,
 					"Deploying " + config.application + " to AWS Emulator failed: " + ex.getMessage(), ex);
 		}
@@ -436,6 +537,9 @@ public class LocalRun implements AutoCloseable {
 			Path runner = FunctionProcess.writeRunner(config.work.resolve("runner"));
 			Map<String, String> environment = new LinkedHashMap<>(this.emulator.getEnvironment());
 			environment.putAll(described.getEnvironment());
+			if (this.database != null) {
+				environment.putAll(DatabaseConnect.localEnvironment(this.database.getTarget()));
+			}
 			this.emulator.writeTrustStore(config.work.resolve("truststore.p12"));
 			String password = AwsEmulator.TRUST_STORE_PASSWORD;
 			String trust = "-Djavax.net.ssl.trustStore=" + config.work.resolve("truststore.p12")
@@ -487,7 +591,35 @@ public class LocalRun implements AutoCloseable {
 				this.emulator.getRegion(), access(this.emulator)).progress(config.progress)
 				.timing(java.time.Duration.ofMillis(200), java.time.Duration.ofMinutes(5)));
 		deployer.destroy();
-		return deployer.deployLocally(this.address, config.seed);
+
+		// The migrations and seed data go to the database standing in for DSQL
+		if (this.database == null) {
+			return deployer.deployLocally(this.address, config.seed);
+		}
+		DatabaseConnect.setTarget(this.database.getTarget());
+		DatabaseConnect.setLocal(true);
+		try {
+			return deployer.deployLocally(this.address, config.seed);
+		} finally {
+			DatabaseConnect.setTarget(null);
+			DatabaseConnect.setLocal(false);
+		}
+	}
+
+	/**
+	 * Obtains the {@link MigrationException} that caused a failure.
+	 *
+	 * @param failure Failure.
+	 * @return {@link MigrationException}, or <code>null</code> if not caused by
+	 *         one.
+	 */
+	private static MigrationException migrationCause(Throwable failure) {
+		for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+			if (cause instanceof MigrationException) {
+				return (MigrationException) cause;
+			}
+		}
+		return null;
 	}
 
 	/**

@@ -769,6 +769,26 @@ public class Deployer {
 	 */
 
 	/**
+	 * Indicates whether a deployment's stacks make a type of resource, such as a
+	 * DSQL cluster, so running locally can start what stands in for it.
+	 *
+	 * @param deployment   Deployment the key command wrote.
+	 * @param resourceType Resource type, such as <code>AWS::DSQL::Cluster</code>.
+	 * @return <code>true</code> if a stack makes one.
+	 * @throws IOException If fails to read the deployment.
+	 */
+	public static boolean isUsing(Path deployment, String resourceType) throws IOException {
+		java.util.regex.Pattern type = java.util.regex.Pattern
+				.compile("\"Type\"\\s*:\\s*\"" + java.util.regex.Pattern.quote(resourceType) + "\"");
+		for (Manifest.Stack stack : Manifest.read(deployment).stacks) {
+			if (type.matcher(stack.templateBody).find()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * Address given the application on AWS Emulator, which has no hosting to
 	 * give it one. Under <code>.invalid</code>, so it is never reached.
 	 */
