@@ -84,6 +84,67 @@ test('refuses a change to the schema with a change to data in a migration', asyn
   assert.deepEqual(found.map((problem) => problem.split(' ')[1]), ['dsql-lint/mixed_ddl_dml_transaction']);
 });
 
+test('passes a migration of only changes to data, as DSQL applies them whole', async () => {
+  assert.deepEqual(
+    await rules({
+      'V1__items.sql': "INSERT INTO item (name) VALUES ('first');\nINSERT INTO item (name) VALUES ('second');\n"
+    }),
+    []
+  );
+});
+
+test('refuses a migration ending its transaction to hold another change, so each is one change', async () => {
+  const found = await rules({
+    'V1__two.sql': 'ALTER TABLE item ADD COLUMN a INTEGER;\nCOMMIT;\nBEGIN;\nALTER TABLE item ADD COLUMN b INTEGER;\n'
+  });
+  assert.ok(found.includes('V1__two.sql:2 officebuild/migration_transaction'), found.join('\n'));
+  assert.ok(found.includes('V1__two.sql:3 officebuild/migration_transaction'), found.join('\n'));
+  assert.deepEqual(
+    await rules({ 'V1__end.sql': 'START TRANSACTION;\nALTER TABLE item ADD COLUMN a INTEGER;\nEND;\n' }).then((all) =>
+      all.filter((each) => each.includes('officebuild/'))
+    ),
+    ['V1__end.sql:1 officebuild/migration_transaction', 'V1__end.sql:3 officebuild/migration_transaction']
+  );
+});
+
+test('takes no word in a comment, quoted text or an expression as ending the transaction', async () => {
+  assert.deepEqual(
+    await rules({
+      'V1__words.sql':
+        "-- Commit to keeping each change alone\n/* BEGIN\nCOMMIT */\nINSERT INTO item (name, note) VALUES ('x', '\nCOMMIT;\n');\n",
+      'V2__case.sql': "UPDATE item SET note = CASE WHEN name = 'x' THEN 'y'\n  END;\n"
+    }).then((all) => all.filter((each) => each.includes('officebuild/'))),
+    []
+  );
+});
+
+test('refuses Flyway settings of its own, which could run a migration outside a transaction', async () => {
+  assert.deepEqual(
+    await rules({
+      'V1__note.sql': 'ALTER TABLE item ADD COLUMN note VARCHAR(200);\n',
+      'V1__note.sql.conf': 'executeInTransaction=false\n'
+    }),
+    ['V1__note.sql.conf:1 officebuild/migration_settings']
+  );
+});
+
+test('refuses any kind of migration but a versioned one', async () => {
+  assert.deepEqual(
+    await rules({
+      'R__items.sql': "INSERT INTO item (name) VALUES ('again');\n",
+      'U2__undo.sql': 'ALTER TABLE item DROP COLUMN note;\n',
+      'V2_one_underscore.sql': 'ALTER TABLE item ADD COLUMN size INTEGER;\n',
+      'V3__item_size.sql': 'ALTER TABLE item ADD COLUMN amount INTEGER;\n',
+      'V3.1__item_weight.sql': 'ALTER TABLE item ADD COLUMN weight INTEGER;\n'
+    }),
+    [
+      'R__items.sql:1 officebuild/migration_kind',
+      'U2__undo.sql:1 officebuild/migration_kind',
+      'V2_one_underscore.sql:1 officebuild/migration_kind'
+    ]
+  );
+});
+
 test('gives each problem as a line, exiting 1', () => {
   const made = folder({ 'V1__index.sql': 'CREATE INDEX item_name ON item (name);\n' });
   const run = spawnSync(process.execPath, [COMMAND, made], { encoding: 'utf8' });
