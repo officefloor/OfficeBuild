@@ -83,13 +83,22 @@ public class DeployerTest {
 			if ("again".equals(settings.get("Mode"))) {
 				return List.of(new AfterDeploymentAsk("test.again", "Again", false, null, null));
 			}
-			return (deployed != null) ? List.of()
+			return ((deployed != null) || "before".equals(settings.get("Mode"))) ? List.of()
 					: List.of(new AfterDeploymentAsk("test.password", "Test password", true, null,
 							(answer) -> (answer.length() < 12) ? "Use at least 12 characters" : null));
 		}
 
 		@Override
+		public boolean isBeforeStacks(Map<String, Object> settings, AfterDeploymentContext deployed) {
+			return "before".equals(settings.get("Mode"));
+		}
+
+		@Override
 		public void run(Map<String, Object> settings, AfterDeploymentContext context) {
+			if ("before".equals(settings.get("Mode"))) {
+				seen.put("before", context.getSetting((String) settings.get("Setting")));
+				return;
+			}
 			if ("again".equals(settings.get("Mode"))) {
 				seen.put("again", context.getAnswer("test.again").orElse("none"));
 				return;
@@ -142,6 +151,8 @@ public class DeployerTest {
 		main.requireSecret("provided", CloudFormationTemplate.SecretSource.PROVIDED, "Given by the person");
 		main.requireSecret("after", CloudFormationTemplate.SecretSource.AFTER_DEPLOYMENT, "Written after");
 		main.afterDeployment("test:after", "deployer-test", Map.of("Setting", "officecloud.test.bucket"));
+		main.afterDeployment("test:before", "deployer-test",
+				Map.of("Mode", "before", "Setting", "officecloud.test.bucket"));
 
 		// Front end files
 		main.setComponent("web");
@@ -153,6 +164,18 @@ public class DeployerTest {
 		Path written = directory.resolve("deployment");
 		ApplicationAssembly.write(main, List.of("app", "web"), written);
 		return written;
+	}
+
+	/**
+	 * Obtains the last line telling of a stack's parts.
+	 */
+	private static int lastStackLine(List<String> progress) {
+		for (int i = progress.size() - 1; i >= 0; i--) {
+			if (progress.get(i).matches("Made \\d+ of \\d+ parts of .*")) {
+				return i;
+			}
+		}
+		return -1;
 	}
 
 	private static Deployer.Configuration configuration(Path directory, List<String> progress) throws Exception {
@@ -254,6 +277,12 @@ public class DeployerTest {
 			assertEquals("provided-value", seen.get("provided"));
 			assertTrue(seen.get("bucket").contains("files"), seen.get("bucket"));
 
+			// Work before the stacks runs after them on the first deploy, which makes
+			// what it works on
+			assertEquals(seen.get("bucket"), seen.get("before"));
+			assertTrue(progress.indexOf("Running test:before") > lastStackLine(progress), progress.toString());
+			assertFalse(progress.contains("Running test:before before the stacks"), progress.toString());
+
 			// Asked before deploying, answered in memory only
 			assertEquals(ANSWER, seen.get("answer"));
 			assertFalse(String.join("\n", progress).contains(ANSWER), "Never logged");
@@ -281,6 +310,13 @@ public class DeployerTest {
 			assertTrue(progress.contains("deployer-test is unchanged"), progress.toString());
 			assertTrue(progress.contains("Code of app already uploaded"), progress.toString());
 			assertEquals("none", seen.get("answer"), "Already deployed, so not asked");
+
+			// Once deployed, work before the stacks runs before them, and only then
+			int before = progress.indexOf("Running test:before before the stacks");
+			assertTrue(before >= 0, progress.toString());
+			assertTrue(before < progress.indexOf("deployer-test is unchanged"), progress.toString());
+			assertFalse(progress.contains("Running test:before"), "Not again after: " + progress);
+			assertTrue(progress.contains("Running test:after"), progress.toString());
 
 		} finally {
 			deployer.destroy();

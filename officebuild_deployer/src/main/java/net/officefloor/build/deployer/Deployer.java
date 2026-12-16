@@ -787,7 +787,25 @@ public class Deployer {
 		Manifest manifest = Manifest.read(this.configuration.deployment);
 		this.checkArtifacts(manifest);
 		this.checkProvidedSecrets(manifest);
-		Map<String, String> answers = this.ask(manifest.afterDeployments, this.deployedContext(manifest));
+		AfterDeploymentContext deployed = this.deployedContext(manifest);
+		Map<String, String> answers = this.ask(manifest.afterDeployments, deployed);
+
+		// Work before the stacks, such as migrating the database, so a stack that
+		// fails leaves the live code running. On the first deploy, all is after
+		List<AfterDeploymentWork> beforeStacks = new ArrayList<>();
+		for (AfterDeploymentWork work : manifest.afterDeployments) {
+			if (work.isBeforeStacks(deployed)) {
+				beforeStacks.add(work);
+			}
+		}
+		if (!beforeStacks.isEmpty()) {
+			AfterDeploymentContext before = this.context(manifest, this.mainOutputs(manifest), this.address(manifest),
+					answers);
+			for (AfterDeploymentWork work : beforeStacks) {
+				this.configuration.progress.accept("Running " + work.getId() + " before the stacks");
+				work.run(before);
+			}
+		}
 
 		// Code first, as the stacks are given where it is
 		Map<String, String> parameters = new HashMap<>();
@@ -883,6 +901,9 @@ public class Deployer {
 		AfterDeploymentContext context = this.context(manifest, outputs.getOrDefault(CloudFormationTemplate.MAIN_STACK,
 				Map.of()), address, answers);
 		for (AfterDeploymentWork work : manifest.afterDeployments) {
+			if (beforeStacks.contains(work)) {
+				continue; // already run
+			}
 			this.configuration.progress.accept("Running " + work.getId());
 			work.run(context);
 		}
