@@ -1,7 +1,9 @@
 name: CI
 
 # Builds and tests on every push to main and every pull request, as
-# test-local.sh does on this computer. The parts this repository depends on are
+# test-local.sh does on this computer. Also daily, as the template moves forward
+# on its own with Dependabot, so a shared version it moved past the platform's,
+# such as Playwright, is found here, before the platform is released. The parts this repository depends on are
 # built from their main branches first, as OfficeBootstrap's build-all.sh does.
 # Branch protection on main requires this to pass, so Dependabot's updates are
 # merged only once tested (dependabot-auto-merge.yml).
@@ -10,6 +12,9 @@ on:
   push:
     branches: [ main ]
   pull_request:
+  schedule:
+    # 09:00 in Perth, after the template's Dependabot updates of 06:00 are merged
+    - cron: '0 1 * * *'
   workflow_dispatch:
 
 permissions:

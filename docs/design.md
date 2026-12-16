@@ -218,7 +218,11 @@ Each answers a fixed status, never words: `SEEDED`, `RENAMED`, `NAME_NOT_VALID`,
 The version of `@officefloor/officecloud-vite`, the front end's plugin, is never written in.
 A front end builds with its lock file frozen, so it installs only what was locked, and the lock file holds the plugin with its integrity.
 So the template must already name the platform's plugin. Seeding refuses one that does not, with `PLUGIN_NOT_MATCHING`.
-`PlatformTemplateTest` seeds the real template the platform names, from the local Maven repository or Maven Central, and checks both its `package.json` and its lock file name the platform's plugin. So a platform naming a template that disagrees is never released: the template is released again first. This is why the template is released before OfficeBuild.
+`PlatformTemplateTest` seeds the real template the platform names, from the local Maven repository or Maven Central, and checks both its `package.json` and its lock file name the platform's plugin, and its tests name the platform's Playwright. So a platform naming a template that disagrees is never released.
+
+**The template moves forward on its own,** decided on 16 December 2026. Dependabot keeps its versions up to date on `main`, and its release job tags each release `vX.Y.Z`. The platform only checks the versions they share agree. A difference means one of them moved forward, so both move to the later version. CI runs daily as well as on each push, so the template moving past the platform is found in the pipeline, never by people.
+
+**The platform is locked to a template release.** In development it names the template's snapshot, built from `main`. As the platform is released, its release job stamps in the template's latest release tag, `PlatformTemplateTest` checks that release agrees, and the commit tagged holds the stamp. So each platform version seeds one template version, which reaches people only as OfficeAssistant's image moves to that platform. The template is released before OfficeBuild, as the platform takes its latest release.
 
 The AWS Region is set at the first release, when the AI suggests the one nearest the person's customers and the person confirms it.
 
