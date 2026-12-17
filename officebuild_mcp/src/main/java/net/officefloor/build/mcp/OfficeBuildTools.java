@@ -1211,6 +1211,107 @@ public class OfficeBuildTools {
 	}
 
 	/**
+	 * Start of the line <code>officebuild:schema</code> answers.
+	 */
+	static final String SCHEMA_ANSWER = "OFFICEBUILD_SCHEMA ";
+
+	/**
+	 * Start of the line <code>officebuild:history</code> answers.
+	 */
+	static final String HISTORY_ANSWER = "OFFICEBUILD_HISTORY ";
+
+	/**
+	 * Folder of the database's migrations in the back end.
+	 */
+	static final String MIGRATIONS = "src/main/resources/db/migration";
+
+	/**
+	 * <p>
+	 * Checks the migrations of the project as it is now can be applied while
+	 * the code of an earlier commit, the one that is live, keeps running, as
+	 * <code>officebuild:schema</code> answers.
+	 * <p>
+	 * It is checked in a folder of its own, a Git worktree of the commit, so its
+	 * class path holds the live code's entities and the migrations it went live
+	 * with. The project is left as it is. Only OfficeAssistant runs it, as a
+	 * release is checked, so it is never offered as a tool.
+	 *
+	 * @param live     Commit, or other revision, of the code that is live.
+	 * @param history  File of the migrations applied to the database that is
+	 *                 live, as <code>officebuild:history</code> answers them, or
+	 *                 <code>null</code> when none beyond the live code's.
+	 * @param progress Receives what is being done.
+	 * @return {@link Outcome}, with its <code>status</code>: <code>checked</code>,
+	 *         one of the fixed statuses of the migrations, or
+	 *         <code>not_checked</code>.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome checkSchema(String live, Path history, Consumer<String> progress) throws Exception {
+		Project project = Project.find(this.folder);
+		if ((live == null) || !REVISION.matcher(live).matches()) {
+			return notChecked("Give the commit of the code that is live");
+		}
+		Path migrations = project.getFolder().resolve(project.getModule()).resolve(MIGRATIONS).normalize();
+		Path there = Files.createTempDirectory("officebuild-live-");
+		try {
+			progress.accept("Making the code that is live to check the migrations against");
+			Git.Result added = Git.run(this.folder, "worktree", "add", "--detach", "--quiet", there.toString(), live);
+			if (!added.isSuccess()) {
+				return notChecked("The code of " + live + " could not be made: " + added.output());
+			}
+			try {
+				Project liveProject = Project.find(there);
+				List<String> arguments = new ArrayList<>(List.of("-B", "-pl", liveProject.getModule(), "compile",
+						PLUGIN + ":schema", "-Dofficebuild.releaseMigrations=" + migrations));
+				if (history != null) {
+					arguments.add("-Dofficebuild.history=" + history.toAbsolutePath());
+				}
+				Run run = this.run(liveProject, arguments, Map.of(), progress);
+				Map<String, Object> answer = null;
+				for (String line : run.lines) {
+					int index = line.indexOf(SCHEMA_ANSWER);
+					if (index >= 0) {
+						@SuppressWarnings("unchecked")
+						Map<String, Object> read = mapper.readValue(line.substring(index + SCHEMA_ANSWER.length()),
+								Map.class);
+						answer = read;
+					}
+				}
+				if (answer == null) {
+					return status(run.failure("The code that is live could not be built to check the migrations"),
+							NOT_CHECKED);
+				}
+				Map<String, Object> details = new LinkedHashMap<>(answer);
+				return CHECKED.equals(details.get(STATUS))
+						? new Outcome(true, "The migrations can be applied while the code that is live runs", details)
+						: new Outcome(false, String.valueOf(details.get("message")), details);
+			} finally {
+				Git.run(this.folder, "worktree", "remove", "--force", there.toString());
+			}
+		} finally {
+			Git.delete(there);
+		}
+	}
+
+	/**
+	 * Reads the migrations applied to the live application's database, only
+	 * reading, as <code>officebuild:history</code> answers. Connecting to DSQL
+	 * needs the full sign in.
+	 *
+	 * @param profile    AWS profile to sign in with, or <code>null</code>.
+	 * @param properties Build properties.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with the answer in its details.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome history(String profile, Map<String, String> properties, Consumer<String> progress)
+			throws Exception {
+		return this.answered("history", HISTORY_ANSWER, profile, properties, progress,
+				(answer) -> "read".equals(answer.get(STATUS)) || "not_deployed".equals(answer.get(STATUS)),
+				"Read the migrations applied to ", "Reading the migrations applied to ");
+	}
+
+	/**
 	 * Answers that nothing was checked.
 	 */
 	private static Outcome notChecked(String message) {

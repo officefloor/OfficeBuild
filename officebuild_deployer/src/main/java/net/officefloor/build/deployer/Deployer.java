@@ -1351,6 +1351,31 @@ public class Deployer {
 	}
 
 	/**
+	 * Reads what the work after deployment keeps in AWS, only reading, such as
+	 * the migrations applied to the database, so a release can be checked
+	 * against what is live. Work keeping nothing to read is left out.
+	 *
+	 * @return What each work keeps, or <code>null</code> if the application is
+	 *         not yet deployed.
+	 * @throws Exception If fails to read.
+	 */
+	public List<Map<String, Object>> read() throws Exception {
+		Manifest manifest = Manifest.read(this.configuration.deployment);
+		AfterDeploymentContext deployed = this.deployedContext(manifest);
+		if (deployed == null) {
+			return null;
+		}
+		List<Map<String, Object>> kept = new ArrayList<>();
+		for (AfterDeploymentWork work : manifest.afterDeployments) {
+			Map<String, Object> read = work.read(deployed);
+			if (read != null) {
+				kept.add(read);
+			}
+		}
+		return kept;
+	}
+
+	/**
 	 * Creates the {@link AfterDeploymentContext} of what is already deployed.
 	 *
 	 * @return {@link AfterDeploymentContext}, or <code>null</code> if the
