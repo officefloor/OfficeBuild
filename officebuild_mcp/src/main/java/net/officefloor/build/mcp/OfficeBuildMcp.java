@@ -287,7 +287,7 @@ public class OfficeBuildMcp {
 	/**
 	 * Tools that reach AWS, left out with <code>--without-aws</code>.
 	 */
-	static final List<String> AWS_TOOLS = List.of("deploy", "destroy", "add_user");
+	static final List<String> AWS_TOOLS = List.of("deploy", "add_user");
 
 	/**
 	 * Describes the <code>request</code> tool, offered only while releasing, to
@@ -575,11 +575,6 @@ public class OfficeBuildMcp {
 						(arguments, asker, progress, exchange) -> tools.deploy(string(arguments.get("profile")),
 								string(arguments.get("administrator")), strings(arguments.get("properties")), asker,
 								progress)),
-				tool(json, "destroy", "Remove from AWS",
-						"Removes the application from AWS: its stacks, data, files, users and secrets. Cannot be undone, so"
-								+ " confirm with the person first.",
-						"{\"type\":\"object\",\"properties\":{" + profile + "}}",
-						(arguments, asker, progress, exchange) -> tools.destroy(string(arguments.get("profile")), progress)),
 				tool(json, "add_user", "Add a user",
 						"Adds a user to the deployed application, or sets a new password for one, with no email. The person"
 								+ " types the password on a page of this server, never to you.",

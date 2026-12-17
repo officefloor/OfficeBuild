@@ -88,6 +88,12 @@ public class OfficeBuildTools {
 	static final String PUSH_ANSWER = "OFFICEBUILD_PUSH ";
 
 	/**
+	 * Start of the answer's line of <code>officebuild:destroy</code>, as
+	 * <code>DestroyMojo.ANSWER_LINE</code>.
+	 */
+	static final String DESTROY_ANSWER = "OFFICEBUILD_DESTROY ";
+
+	/**
 	 * Start of the line answering the operations stack and its pipeline's run.
 	 */
 	static final String OPERATIONS_ANSWER = "OFFICEBUILD_OPERATIONS ";
@@ -446,8 +452,8 @@ public class OfficeBuildTools {
 	}
 
 	/**
-	 * Leaves out the tools that reach AWS, <code>deploy</code>,
-	 * <code>destroy</code> and <code>add_user</code>, as when OfficeAssistant
+	 * Leaves out the tools that reach AWS, <code>deploy</code> and
+	 * <code>add_user</code>, as when OfficeAssistant
 	 * serves the AI. OfficeAssistant then deploys itself, as the person
 	 * presses, with the person's AWS session, which the AI never uses.
 	 *
@@ -1454,6 +1460,30 @@ public class OfficeBuildTools {
 	}
 
 	/**
+	 * <p>
+	 * Removes the application from AWS for good, as
+	 * <code>officebuild:destroy</code> answers. Without
+	 * <code>officebuild.confirm</code> naming the application, it only finds
+	 * what would be removed, answering <code>confirm_needed</code>.
+	 * <p>
+	 * Only for OfficeAssistant to run as the person presses. Never offered as a
+	 * tool, so the AI can never remove the application.
+	 *
+	 * @param profile    AWS profile to sign in with, or <code>null</code>.
+	 * @param properties Build properties, such as <code>officebuild.confirm</code>
+	 *                   and <code>officebuild.deleteRepository</code>.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with the answer in its details.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome destroy(String profile, Map<String, String> properties, Consumer<String> progress)
+			throws Exception {
+		return this.answered("destroy", DESTROY_ANSWER, profile, properties, progress,
+				(answer) -> List.of("removed", "confirm_needed", "nothing_found").contains(answer.get(STATUS)),
+				"Took down ", "Taking down ");
+	}
+
+	/**
 	 * Reads the application's operations stack and its pipeline's run, and with
 	 * <code>officebuild.setUp</code> makes or upgrades it, starts a run with
 	 * <code>officebuild.startRun</code>, or follows a commit's run with
@@ -1617,23 +1647,6 @@ public class OfficeBuildTools {
 		return this.answered("administrator", ADMINISTRATOR_ANSWER, profile, given, environment, progress,
 				(answer) -> "made".equals(answer.get(STATUS)), "Made the administrator " + username + " for ",
 				"Making the administrator for ");
-	}
-
-	/**
-	 * Removes the application from AWS.
-	 *
-	 * @param profile  AWS profile to sign in with, or <code>null</code>.
-	 * @param progress Receives what is being done.
-	 * @return {@link Outcome}.
-	 * @throws Exception If fails to run Maven.
-	 */
-	public Outcome destroy(String profile, Consumer<String> progress) throws Exception {
-		Project project = Project.find(this.folder);
-		List<String> arguments = new ArrayList<>(List.of("-B", "-pl", project.getModule(), PLUGIN + ":destroy"));
-		arguments.addAll(profile(profile));
-		Run run = this.run(project, arguments, Map.of(), progress);
-		return run.isSuccess() ? new Outcome(true, "Removed " + project.getApplication() + " from AWS", Map.of())
-				: run.failure("Removing " + project.getApplication() + " failed");
 	}
 
 	/**

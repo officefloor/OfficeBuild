@@ -1540,7 +1540,7 @@ public class Deployer {
 		}
 	}
 
-	private static software.amazon.awssdk.services.cloudformation.model.Stack describe(
+	static software.amazon.awssdk.services.cloudformation.model.Stack describe(
 			CloudFormationClient cloudFormation, String name) {
 		try {
 			List<software.amazon.awssdk.services.cloudformation.model.Stack> stacks = cloudFormation

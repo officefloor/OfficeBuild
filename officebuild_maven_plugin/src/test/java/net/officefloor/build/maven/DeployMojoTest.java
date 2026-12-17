@@ -587,20 +587,50 @@ public class DeployMojoTest {
 							s3.headObject((request) -> request.bucket(bucket).key("index.html")).contentType());
 				}
 			}
+
+			// Not confirmed, so only listed, with the warning
+			List<String> said = new java.util.ArrayList<>();
+			DestroyMojo listing = destroy(base, null);
+			listing.setLog(new org.apache.maven.plugin.logging.SystemStreamLog() {
+				@Override
+				public void info(CharSequence content) {
+					said.add(content.toString());
+				}
+
+				@Override
+				public void warn(CharSequence content) {
+					said.add(content.toString());
+				}
+			});
+			listing.execute();
+			assertTrue(said.containsAll(DestroyMojo.WARNING), said.toString());
+			assertTrue(said.stream().anyMatch((line) -> line.startsWith(DestroyMojo.ANSWER_LINE + "{\"status\":\"confirm_needed\"")),
+					said.toString());
+			try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
+				assertEquals(1, cloudFormation.describeStacks((request) -> request.stackName("goal-test")).stacks().size(),
+						"Nothing removed");
+			}
 		} finally {
-			DestroyMojo destroy = new DestroyMojo();
-			destroy.baseDirectory = base.toFile();
-			destroy.environment = "production";
-			destroy.application = "goal-test";
-			destroy.region = "us-east-1";
-			destroy.access = emulatorAccess();
-			destroy.execute();
+			destroy(base, "goal-test").execute();
 		}
 		try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
 			assertFalse(cloudFormation.listStacks().stackSummaries().stream()
 					.filter((summary) -> !summary.stackStatusAsString().equals("DELETE_COMPLETE"))
 					.anyMatch((summary) -> summary.stackName().startsWith("goal-test")), "Removed");
 		}
+	}
+
+	private static DestroyMojo destroy(Path base, String confirm) {
+		DestroyMojo destroy = new DestroyMojo();
+		destroy.baseDirectory = base.toFile();
+		destroy.environment = "production";
+		destroy.application = "goal-test";
+		destroy.region = "us-east-1";
+		destroy.confirm = confirm;
+		destroy.access = emulatorAccess();
+		destroy.waits = (takeDown) -> takeDown.waits(java.time.Duration.ZERO, java.time.Duration.ofMillis(100),
+				java.time.Duration.ofMinutes(2));
+		return destroy;
 	}
 
 }

@@ -660,14 +660,24 @@ public class OfficeBuildToolsTest {
 	}
 
 	@Test
-	public void buildsAndRemoves() throws Exception {
+	public void builds() throws Exception {
 		RecordedMaven maven = new RecordedMaven();
 		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
 		assertEquals("Built shop, with its tests passing", tools.build(true, Map.of(), this.progress::add).getMessage());
 		assertEquals(List.of("-B", "install"), maven.arguments.get(0));
-		assertEquals("Removed shop from AWS", tools.destroy("check", this.progress::add).getMessage());
-		assertEquals(List.of("-B", "-pl", "app", OfficeBuildTools.PLUGIN + ":destroy", "-Dofficebuild.profile=check"),
-				maven.arguments.get(1));
+	}
+
+	@Test
+	public void destroyOnlyAsPressed() throws Exception {
+		RecordedMaven maven = new RecordedMaven().answer(0,
+				"[INFO] OFFICEBUILD_DESTROY {\"status\":\"confirm_needed\",\"found\":[{\"kind\":\"stack\",\"name\":\"shop\"}]}");
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+		OfficeBuildTools.Outcome outcome = tools.destroy("check", Map.of("officebuild.region", "ap-southeast-2"),
+				this.progress::add);
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals("confirm_needed", outcome.getDetails().get("status"));
+		assertEquals(List.of("-B", "-pl", "app", OfficeBuildTools.PLUGIN + ":destroy", "-Dofficebuild.profile=check",
+				"-Dofficebuild.region=ap-southeast-2"), maven.arguments.get(0));
 	}
 
 }

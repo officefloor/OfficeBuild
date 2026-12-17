@@ -1,6 +1,7 @@
 package net.officefloor.build.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.BufferedReader;
@@ -59,7 +60,7 @@ public class OfficeBuildMcpTest {
 				send(toServer, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}");
 				List<String> names = new ArrayList<>();
 				read(answers, 2).path("result").path("tools").forEach((tool) -> names.add(tool.path("name").asString()));
-				assertEquals(List.of("build", "run", "stop", "usage", "costs", "list_components", "describe_component", "add_component", "deploy", "destroy", "add_user", "check", "request"), names);
+				assertEquals(List.of("build", "run", "stop", "usage", "costs", "list_components", "describe_component", "add_component", "deploy", "add_user", "check", "request"), names);
 
 				// Calls one
 				send(toServer, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"build\","
@@ -90,7 +91,8 @@ public class OfficeBuildMcpTest {
 					passwords);
 			List<String> all = OfficeBuildMcp.specifications(tools, List.of(), OfficeBuildMcp.jsonMapper())
 					.stream().map((specification) -> specification.tool().name()).toList();
-			assertTrue(all.containsAll(List.of("deploy", "destroy", "add_user")), "A developer deploys: " + all);
+			assertTrue(all.containsAll(List.of("deploy", "add_user")), "A developer deploys: " + all);
+			assertFalse(all.contains("destroy"), "Never offered to the AI: " + all);
 
 			tools.withoutAws(true);
 			List<String> without = OfficeBuildMcp.specifications(tools, List.of(), OfficeBuildMcp.jsonMapper())
@@ -134,7 +136,7 @@ public class OfficeBuildMcpTest {
 					}
 				}
 				assertEquals(List.of("build", "run", "stop", "usage", "costs", "list_components", "describe_component",
-						"add_component", "deploy", "destroy", "add_user"), names);
+						"add_component", "deploy", "add_user"), names);
 				assertTrue(build.path("inputSchema").path("properties").path("tests").isMissingNode(),
 						build.toString());
 
