@@ -74,6 +74,9 @@ public class OfficeBuildMcp {
 	 *             to leave out the tools that reach AWS, as OfficeAssistant
 	 *             deploys itself, <code>--costs FILE</code> to give the
 	 *             costs <code>officebuild:costs</code> keeps in that file,
+	 *             <code>--history FILE</code> to give the migrations that are
+	 *             live, as OfficeAssistant read them from AWS for the release,
+	 *             in place of <code>live.json</code> on <code>main</code>,
 	 *             then the optional folder of
 	 *             the application's project.
 	 * @throws Exception If fails to start.
@@ -86,6 +89,7 @@ public class OfficeBuildMcp {
 		boolean withoutAws = false;
 		Path tests = null;
 		Path costs = null;
+		Path history = null;
 		Path givenFolder = null;
 		for (int i = 0; i < args.length; i++) {
 			String argument = args[i];
@@ -128,6 +132,13 @@ public class OfficeBuildMcp {
 				costs = Path.of(args[++i]);
 			} else if (argument.startsWith("--costs=")) {
 				costs = Path.of(argument.substring("--costs=".length()));
+			} else if ("--history".equals(argument)) {
+				if ((i + 1) >= args.length) {
+					throw new IllegalArgumentException("--history needs the file keeping the migrations that are live");
+				}
+				history = Path.of(args[++i]);
+			} else if (argument.startsWith("--history=")) {
+				history = Path.of(argument.substring("--history=".length()));
 			} else if (argument.startsWith("-")) {
 				throw new IllegalArgumentException("Unknown option " + argument);
 			} else if (givenFolder != null) {
@@ -159,7 +170,7 @@ public class OfficeBuildMcp {
 		}
 		OfficeBuildTools tools = new OfficeBuildTools(folder, Maven.installed(), passwords, components, problems,
 				(other, otherProblems) -> startComponents(other, json, otherProblems)).recordRequests(requests).prototyping(prototyping)
-				.withoutAws(withoutAws).costsFile(costs);
+				.withoutAws(withoutAws).costsFile(costs).historyFile(history);
 		if (tests != null) {
 			try {
 				tools.testProgress(new TestProgress(tests), TestProgress.CHANGE);
@@ -544,6 +555,14 @@ public class OfficeBuildMcp {
 								+ " not_read means the costs have not been read, as AWS is not yet connected.",
 						"{\"type\":\"object\",\"properties\":{}}",
 						(arguments, asker, progress, exchange) -> tools.costs()),
+				tool(json, "live_migrations", "The migrations that are live",
+						"Gives the migrations applied to the database of the application that is live, never asking AWS."
+								+ " Call it before writing or changing any migration. live names each migration applied:"
+								+ " never change or remove one, and put each change to the schema in a new migration after them."
+								+ " no_database means no database is live, so every migration is still the change's own."
+								+ " not_read means what is live could not be read, so change no migration.",
+						"{\"type\":\"object\",\"properties\":{}}",
+						(arguments, asker, progress, exchange) -> tools.liveMigrations()),
 				tool(json, "list_components", "List the components",
 						"Lists the components the application can be made from, such as sign in, storing data, files and email."
 								+ " Use a component rather than writing your own, as each is tested, runs locally and deploys to AWS."

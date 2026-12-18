@@ -375,6 +375,70 @@ public class OfficeBuildToolsTest {
 	}
 
 	@Test
+	public void liveMigrationsWhileReleasing() throws Exception {
+		Path file = this.folder.resolve(".release/history.json");
+		Files.createDirectories(file.getParent());
+		Files.writeString(file, "{\"version\":1,\"status\":\"live\",\"applied\":[{\"version\":\"1\","
+				+ "\"script\":\"V1__create_product.sql\",\"checksum\":7},{\"version\":\"2\",\"script\":\"V2__add_price.sql\"}]}");
+		RecordedMaven maven = new RecordedMaven();
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords).historyFile(file);
+		OfficeBuildTools.Outcome outcome = tools.liveMigrations();
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals(Map.of("status", "live", "source", "live_database", "applied",
+				List.of(Map.of("version", "1", "script", "V1__create_product.sql"),
+						Map.of("version", "2", "script", "V2__add_price.sql"))),
+				outcome.getDetails());
+		assertTrue(outcome.getMessage().contains("V1__create_product.sql, V2__add_price.sql. Never change or remove them"),
+				outcome.getMessage());
+		assertEquals(0, maven.arguments.size(), "AWS never asked");
+
+		// No database, then not read
+		Files.writeString(file, "{\"version\":1,\"status\":\"no_database\",\"applied\":[]}");
+		assertEquals("no_database", tools.liveMigrations().getDetails().get("status"));
+		Files.writeString(file, "{\"version\":1,\"status\":\"not_read\",\"applied\":[]}");
+		assertFalse(tools.liveMigrations().isSuccess());
+		assertEquals("not_read", tools.liveMigrations().getDetails().get("status"));
+		Files.delete(file);
+		assertEquals("not_read", tools.liveMigrations().getDetails().get("status"), "Not yet read");
+	}
+
+	@Test
+	public void liveMigrationsWhilePrototyping() throws Exception {
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, new RecordedMaven(), this.passwords);
+		assertEquals(Map.of("status", "no_database", "source", "main", "applied", List.of()),
+				tools.liveMigrations().getDetails(), "Not a repository, so nothing live");
+		git(this.folder, "init", "--quiet", "--initial-branch=main");
+		git(this.folder, "commit", "--quiet", "--allow-empty", "--message", "Start");
+		assertEquals("no_database", tools.liveMigrations().getDetails().get("status"), "Nothing live on main");
+
+		// Live, as main keeps it, the change's own branch never read
+		Files.writeString(this.folder.resolve("live.json"), "{\"version\":1,\"address\":\"https://shop.example.com\","
+				+ "\"applied\":[{\"version\":\"1\",\"script\":\"V1__create_product.sql\",\"checksum\":7}]}\n");
+		git(this.folder, "add", "live.json");
+		git(this.folder, "commit", "--quiet", "--message", "Live");
+		git(this.folder, "switch", "--quiet", "--create", "change/2026-12-18T09-00-00Z");
+		Files.writeString(this.folder.resolve("live.json"), "{\"version\":1,\"applied\":[]}\n");
+		OfficeBuildTools.Outcome outcome = tools.liveMigrations();
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals(Map.of("status", "live", "source", "main", "applied",
+				List.of(Map.of("version", "1", "script", "V1__create_product.sql"))), outcome.getDetails());
+
+		// Live without a database
+		git(this.folder, "switch", "--quiet", "main");
+		Files.writeString(this.folder.resolve("live.json"), "{\"version\":1,\"address\":\"https://shop.example.com\"}\n");
+		git(this.folder, "commit", "--quiet", "--all", "--message", "No database");
+		assertEquals("no_database", tools.liveMigrations().getDetails().get("status"));
+	}
+
+	private static void git(Path folder, String... arguments) throws Exception {
+		List<String> command = new ArrayList<>(List.of("git", "-c", "user.name=Test", "-c", "user.email=test@example.com"));
+		command.addAll(List.of(arguments));
+		Process process = new ProcessBuilder(command).directory(folder.toFile()).redirectErrorStream(true).start();
+		String output = new String(process.getInputStream().readAllBytes());
+		assertEquals(0, process.waitFor(), output);
+	}
+
+	@Test
 	public void deployedSaysWhatIsStillToDo() throws Exception {
 		Path deployed = this.folder.resolve("app/target/officebuild/production/deployed.json");
 		Files.createDirectories(deployed.getParent());

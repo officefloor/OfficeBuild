@@ -311,6 +311,14 @@ public class OfficeBuildTools {
 	 */
 	private volatile Path costsFile = null;
 
+	/**
+	 * File keeping the migrations applied to the database that is live, as
+	 * read from AWS as the release started, or <code>null</code> while
+	 * prototyping, when they are read from <code>live.json</code> on
+	 * <code>main</code>.
+	 */
+	private volatile Path historyFile = null;
+
 	private final Path folder;
 
 	private final Maven maven;
@@ -484,6 +492,20 @@ public class OfficeBuildTools {
 	 */
 	public OfficeBuildTools costsFile(Path costsFile) {
 		this.costsFile = costsFile;
+		return this;
+	}
+
+	/**
+	 * Reads the migrations that are live from the file OfficeAssistant keeps
+	 * them in as it reads them from AWS while releasing, in place of
+	 * <code>live.json</code> on <code>main</code>.
+	 *
+	 * @param historyFile File keeping the migrations read from AWS, or
+	 *                    <code>null</code> while prototyping.
+	 * @return <code>this</code>.
+	 */
+	public OfficeBuildTools historyFile(Path historyFile) {
+		this.historyFile = historyFile;
 		return this;
 	}
 
@@ -807,6 +829,75 @@ public class OfficeBuildTools {
 		}
 		return new Outcome(true, "The costs are on AWS's Billing page, " + costs.get("address")
 				+ ", where only the person sees them. Send them there to look, and never guess a cost", costs);
+	}
+
+	/**
+	 * File on <code>main</code> keeping what is live, written by OfficeAssistant
+	 * as the application goes live.
+	 */
+	static final String LIVE_FILE = "live.json";
+
+	/**
+	 * <p>
+	 * Gives the migrations applied to the application's database that is live,
+	 * so the AI never changes one, and puts each change to the schema in a new
+	 * migration. AWS is never asked: while releasing they are as OfficeAssistant
+	 * read them from AWS as the release started, and while prototyping as
+	 * <code>live.json</code> on <code>main</code> keeps them.
+	 * <p>
+	 * Answers <code>live</code>, with each migration's <code>version</code> and
+	 * <code>script</code>, <code>no_database</code> when no database is live, or
+	 * <code>not_read</code>, with where it is from in <code>source</code>,
+	 * <code>live_database</code> or <code>main</code>.
+	 *
+	 * @return {@link Outcome}.
+	 */
+	public Outcome liveMigrations() {
+		Path file = this.historyFile;
+		String source = (file != null) ? "live_database" : "main";
+		tools.jackson.databind.JsonNode live = null;
+		String status;
+		try {
+			if (file != null) {
+				live = Files.isRegularFile(file) ? mapper.readTree(Files.readString(file)) : null;
+				String read = (live == null) ? null : live.path(STATUS).asString(null);
+				status = ("live".equals(read) || "no_database".equals(read)) ? read : "not_read";
+			} else {
+				Git.Result shown = Git.run(this.folder, "show", "main:" + LIVE_FILE);
+				live = shown.isSuccess() ? mapper.readTree(shown.output()) : null;
+				status = ((live != null) && live.path("applied").isArray() && !live.path("applied").isEmpty()) ? "live"
+						: "no_database";
+			}
+		} catch (Exception ex) {
+			status = "not_read";
+		}
+		List<Map<String, Object>> applied = new ArrayList<>();
+		if ("live".equals(status)) {
+			for (tools.jackson.databind.JsonNode each : live.path("applied")) {
+				Map<String, Object> migration = new LinkedHashMap<>();
+				migration.put("version", each.path("version").asString(null));
+				migration.put("script", each.path("script").asString(null));
+				applied.add(migration);
+			}
+			if (applied.isEmpty()) {
+				status = "no_database";
+			}
+		}
+		Map<String, Object> details = new LinkedHashMap<>();
+		details.put(STATUS, status);
+		details.put("source", source);
+		details.put("applied", applied);
+		switch (status) {
+		case "live":
+			List<String> scripts = applied.stream().map((migration) -> String.valueOf(migration.get("script"))).toList();
+			return new Outcome(true, "The database that is live has these migrations applied: "
+					+ String.join(", ", scripts) + ". Never change or remove them, as the live database can not follow."
+					+ " Put each change to the schema in a new migration, numbered after the last of them", details);
+		case "no_database":
+			return new Outcome(true, "No database is live, so every migration is still the change's own", details);
+		default:
+			return new Outcome(false, "What is live could not be read. Change no migration until it is", details);
+		}
 	}
 
 	/**
