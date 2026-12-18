@@ -4,7 +4,7 @@
 # public.ecr.aws/officefloor/officebuild:<version>, filled by building the template's
 # application at that version. See The operations stack in docs/design.md.
 #
-# Until the platform is published, in step 17 of Building it in OfficeAssistant's
+# Until the platform is published, in step 20 of Building it in OfficeAssistant's
 # docs/lifecycle.md, it takes the platform from the local Maven repository and
 # @officefloor packages from the local registry. Install OfficeBuild and the
 # template first, and set OFFICEBUILD_NPM_REGISTRY for another registry, and
