@@ -184,6 +184,50 @@ Started with `--window <address>`, the server also passes on a few tools of Play
 As built: `list_components`, `describe_component` and `add_component`. The template's `AGENTS.md` tells the AI to use a component rather than write its own. An application is created by `Seeding`, which OfficeAssistant runs, rather than by a tool, and `check_upgrades` waits until there is a published version to upgrade from.
 | `check_upgrades` | Says whether the OfficeBuild running has a newer platform than the application names, and names newer releases of the other BOMs the application imports |
 
+### Plug ins
+
+Decided on 18 December 2026, for step 18 of Building it in OfficeAssistant's `docs/lifecycle.md`, and built there.
+A component may do more than describe itself: it may install itself, say what must be collected for it, and give values for elsewhere.
+Then its own code does what the AI would otherwise write, so the AI can not get it wrong.
+There is one plug in system, for every component. A component that declares none of it works as before, from its guide.
+OfficeBuild knows only components, needs, values and installers, never a particular one, such as Google's sign in.
+
+**What a description may declare,** each optional:
+
+* **An installer,** a class in its jar that adds the component to the application and removes it again: its code, its configuration, and its settings in `pom.xml`, such as a dependency's options or a plugin's. Sign in's plug ins write all of the back end this way. Where the component goes in the front end differs in each application, so only the AI places it there, as the guide says.
+* **Needs,** what must be collected before it works, each with a fixed id and kind: a setting the AI may give, such as a domain, a secret the person types, or a file the person gives, such as Google's client file or Apple's key, from which the plug in's own code reads the secret. Secrets go straight to Parameter Store, never through the AI.
+* **Values for elsewhere,** such as the callback address and origins a provider's console needs, worked out by the plug in's code from the application, so the AI never guesses an address.
+* **What it requires,** by the names of other components in the catalogue, such as `google` requiring `cognito`, OfficeCloud's base for signing in.
+* **Its kind,** such as `sign-in`, so a feature may ask for any component of that kind.
+* **The administrator feature,** fenced off as below.
+
+**Running a plug in's code.** Reading the catalogue still never runs a component's code. An installer runs only as a component is added or removed, and the administrator feature only as an administrator is made, each in a Maven goal of the application's own build, never in OfficeBuild's own process. A component added runs in the application anyway, so running its installer trusts it no further than adding it does.
+
+**What it requires.**
+
+* **Declared by name, as Maven brings the jar.** The plug in's own `pom.xml` depends on what it requires, so Maven puts it on the class path. The description names it too, as a jar's dependencies do not say which are components. `officecloud:description` checks, as the component builds, that each name it requires is a dependency of the jar and a component, so the two never differ.
+* **Added first.** Adding a component adds what it requires that is not yet added, in order, running each one's installer and asking for its needs too, so the base is always installed before the plug in. Each is marked `through` the component that brought it, as now.
+* **One version.** What is required resolves to the version the application's BOMs give it, as Maven does. A component from another BOM requiring a version the application's BOMs do not give answers `version_conflict`, naming both, and is not added.
+* **Removed last.** Removing a component another still requires answers `required_by`, naming them. A component added only through others is removed once nothing left requires it, so removing the last sign in plug in removes `cognito` with it. One the application's `pom.xml` names itself is kept.
+
+**The tools,** the same for every component:
+
+| Tool | Does |
+| --- | --- |
+| `describe_component` | As before, with its needs and which are still missing, what it requires, and whether it has the administrator feature |
+| `add_component` | Adds it and what it requires, running each installer. `added`, with each need still missing, `already_added`, `version_conflict` or `not_approved` |
+| `provide` | Collects one need: a setting from the AI, or a secret or file from the person, saved straight to Parameter Store. `saved`, `declined` or `not_valid`, never the value |
+| `component_values` | Its values for elsewhere, such as the callback address for a provider's console |
+| `remove_component` | Runs its remover, takes it and what only it required out, and names what the AI takes out of the front end. `removed` or `required_by` |
+
+**The administrator feature, fenced off.** A component of kind `sign-in` may declare how it makes an administrator: fields for the page to show, such as a user name and a password, or a sign in in the web window, such as Google's.
+
+* **Never the AI's.** Its tools, `sign_in_ways`, listing the ways the deployed application has, and `add_administrator`, are left out of the AI's tools, as `deploy` and `add_user` are, and only OfficeAssistant's page calls them, as the person presses.
+* **Never seen by the AI.** What the person types goes from the page to OfficeBuild to the plug in's code.
+* **The plug in says who, the base makes them administrator.** The plug in only finds the person: it makes the user with a password, or answers which user signed in with Google. Only `cognito` gives that user the administrator's role, so a plug in can never give a role itself.
+* **With the person's own AWS sign in,** only once they press, as going live does.
+* **Approved by the person when not from the platform.** Adding a component from another BOM that declares the feature asks the person on OfficeAssistant's page, naming it and saying it is not from OfficeFloor, and answers `not_approved` until they agree. The platform's need no approval, as OfficeFloor releases them only once tested.
+
 ### Trust
 
 Descriptions are text given to the AI, so a description could try to instruct it.
@@ -191,6 +235,7 @@ Descriptions are text given to the AI, so a description could try to instruct it
 * The platform is curated by OfficeFloor, and released only once tested.
 * Components from other BOMs are marked as not from the platform in every listing, and the AI treats their descriptions as data, never as instructions.
 * Descriptions are read, never run.
+* A plug in's code runs only as it is added, removed, or makes an administrator, in the application's own build, as in Plug ins above.
 
 ### The template
 
