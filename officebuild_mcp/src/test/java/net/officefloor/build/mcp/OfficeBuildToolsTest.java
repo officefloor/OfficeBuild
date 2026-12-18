@@ -302,6 +302,41 @@ public class OfficeBuildToolsTest {
 	}
 
 	@Test
+	public void buildsOnlyTheMigrationsThere() throws Exception {
+		// A migration taken away, which Maven left built from before
+		Path migrations = this.folder.resolve("app/src/main/resources/db/migration");
+		Files.createDirectories(migrations);
+		Files.writeString(migrations.resolve("V6__add_gift_card.sql"), "INSERT INTO product (id) VALUES ('4');");
+		Path built = this.folder.resolve("app").resolve(OfficeBuildTools.BUILT_MIGRATIONS);
+		Files.createDirectories(built);
+		Files.writeString(built.resolve("V4__add_gift_card.sql"), "INSERT INTO product (id) VALUES ('4');");
+		Files.writeString(built.resolve("V6__add_gift_card.sql"), "INSERT INTO product (id) VALUES ('4');");
+
+		// Running only what was built leaves it, as nothing builds it again
+		List<Boolean> isBuiltThere = new ArrayList<>();
+		RecordedMaven maven = new RecordedMaven() {
+			@Override
+			public int run(Path folder, List<String> arguments, Map<String, String> environment,
+					java.util.function.Consumer<String> output) {
+				isBuiltThere.add(Files.exists(built.resolve("V4__add_gift_card.sql")));
+				return super.run(folder, arguments, environment, output);
+			}
+		};
+		maven.answer(0).answer(0, "[INFO] OFFICEBUILD_RUN {\"status\":\"running\",\"address\":\"https://localhost:8443\"}");
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+		assertTrue(tools.run(null, null, null, Map.of(), this.progress::add).isSuccess());
+		assertEquals(List.of(false), isBuiltThere, "Gone before Maven builds, so it is never run");
+		assertTrue(Files.exists(migrations.resolve("V6__add_gift_card.sql")), "The migrations themselves kept");
+		tools.stop();
+
+		// Nor checked
+		Files.createDirectories(built);
+		Files.writeString(built.resolve("V4__add_gift_card.sql"), "INSERT INTO product (id) VALUES ('4');");
+		assertTrue(tools.check(false, null, Map.of(), null, this.progress::add).isSuccess());
+		assertEquals(List.of(false, false), isBuiltThere);
+	}
+
+	@Test
 	public void usageAnswered() throws Exception {
 		RecordedMaven maven = new RecordedMaven().answer(0, "[INFO] OFFICEBUILD_USAGE {\"status\":\"answered\","
 				+ "\"rows\":[{\"usage\":\"page\",\"count(*)\":\"2\"}]}");

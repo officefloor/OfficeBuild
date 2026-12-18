@@ -63,6 +63,20 @@ public class OfficeBuildTools {
 			"Tests are skipped", "BUILD ", "Compiling ", "Recompiling ", "Changes detected");
 
 	/**
+	 * Where Maven puts the database's migrations it builds, in the module that
+	 * deploys. Maven copies each migration there but never removes one taken
+	 * away, so it is emptied before each build, else a migration removed would
+	 * still be run, checked and deployed.
+	 */
+	static final String BUILT_MIGRATIONS = "target/classes/db/migration";
+
+	/**
+	 * Maven's phases that build the migrations.
+	 */
+	private static final List<String> BUILDING = List.of("process-resources", "compile", "test", "package", "verify",
+			"install");
+
+	/**
 	 * Maven's summary of each module, and its build order.
 	 */
 	private static final Pattern SUMMARY = Pattern.compile(".*(\\.{3,} (SUCCESS|FAILURE|SKIPPED).*|\\[(pom|jar)\\]\\s*)");
@@ -2005,6 +2019,9 @@ public class OfficeBuildTools {
 		int exit;
 		this.building.lock();
 		try {
+			if (arguments.stream().anyMatch(BUILDING::contains)) {
+				Git.delete(project.getFolder().resolve(project.getModule()).resolve(BUILT_MIGRATIONS).normalize());
+			}
 			exit = this.maven.run(project.getFolder(), arguments, environment, (line) -> {
 				lines.add(line);
 				listener.accept(line);
