@@ -609,6 +609,10 @@ public class OfficeBuildMcp {
 						"Removes a component from the application with its own code, and the components only it brought that"
 								+ " nothing left requires, taking out their settings and its dependency in pom.xml."
 								+ " Then take out of the code and the front end what each one's guide put there."
+								+ " First tell the person in plain words what removing it takes away, and remove it only once"
+								+ " they agree. For a way of signing in, once released nobody can sign in that way any more,"
+								+ " administrators included, so check with them that an administrator can still sign in"
+								+ " another way, or that they will add one."
 								+ " Gives a fixed status: removed with those removed, required_by naming those still requiring it,"
 								+ " with nothing changed, not_added or failed.",
 						"{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{"
