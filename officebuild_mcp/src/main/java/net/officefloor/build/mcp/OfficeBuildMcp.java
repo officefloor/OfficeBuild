@@ -572,18 +572,48 @@ public class OfficeBuildMcp {
 						"{\"type\":\"object\",\"properties\":{}}",
 						(arguments, asker, progress, exchange) -> tools.listComponents()),
 				tool(json, "describe_component", "Describe a component",
-						"Gives one component's guide, with worked examples and rules to follow, its configuration and its AWS services."
+						"Gives one component's guide, with worked examples and rules to follow, its configuration, its AWS services,"
+								+ " the components it requires, and what it needs, each with whether it is given once added."
 								+ " Read it before using the component, including one already used.",
 						"{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{"
 								+ "\"name\":{\"type\":\"string\",\"description\":\"Name of the component, as listed\"}}}",
 						(arguments, asker, progress, exchange) -> tools.describeComponent(string(arguments.get("name")))),
 				tool(json, "add_component", "Add a component",
-						"Adds a component to the application's pom.xml, without a version, as the platform manages it."
-								+ " Then add it to the code as its guide says. Gives a fixed status: added or already_added,"
-								+ " or not_found, not_gathered or not_added with a message.",
+						"Adds a component to the application's pom.xml, without a version, as the platform manages it,"
+								+ " and installs it with its own code, the components it requires first, setting what it can."
+								+ " Then add it to the code as its guide says. Gives a fixed status: added, with each need and those"
+								+ " still missing, or already_added, or not_found, not_gathered, not_added or not_installed with a message."
+								+ " Give each setting still missing with provide.",
 						"{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{"
 								+ "\"name\":{\"type\":\"string\",\"description\":\"Name of the component, as listed\"}}}",
 						(arguments, asker, progress, exchange) -> tools.addComponent(string(arguments.get("name")))),
+				tool(json, "provide", "Give a component a setting",
+						"Gives a need of a component that is a setting, such as a domain, kept in the component's own settings file."
+								+ " Never give a secret or a file, as those are the person's to give, never yours."
+								+ " Gives a fixed status: saved, not_valid with the pattern it must match, not_setting when it is"
+								+ " not a setting of the component, not_added when the application does not use it, or failed.",
+						"{\"type\":\"object\",\"required\":[\"component\",\"need\",\"value\"],\"properties\":{"
+								+ "\"component\":{\"type\":\"string\",\"description\":\"Component whose need it is, as its needs name it\"},"
+								+ "\"need\":{\"type\":\"string\",\"description\":\"Id of the need\"},"
+								+ "\"value\":{\"type\":\"string\",\"description\":\"Value of the setting\"}}}",
+						(arguments, asker, progress, exchange) -> tools.provide(string(arguments.get("component")),
+								string(arguments.get("need")), string(arguments.get("value")))),
+				tool(json, "component_values", "Values a component gives",
+						"Gives the values a component works out for elsewhere, such as the callback address a provider's console needs,"
+								+ " of the application's Region, and its address once live. Use each exactly as given, never guess one."
+								+ " Gives a fixed status: values, no_region, not_added or failed.",
+						"{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{"
+								+ "\"name\":{\"type\":\"string\",\"description\":\"Name of the component, as listed\"}}}",
+						(arguments, asker, progress, exchange) -> tools.componentValues(string(arguments.get("name")))),
+				tool(json, "remove_component", "Remove a component",
+						"Removes a component from the application with its own code, and the components only it brought that"
+								+ " nothing left requires, taking out their settings and its dependency in pom.xml."
+								+ " Then take out of the code and the front end what each one's guide put there."
+								+ " Gives a fixed status: removed with those removed, required_by naming those still requiring it,"
+								+ " with nothing changed, not_added or failed.",
+						"{\"type\":\"object\",\"required\":[\"name\"],\"properties\":{"
+								+ "\"name\":{\"type\":\"string\",\"description\":\"Name of the component, as listed\"}}}",
+						(arguments, asker, progress, exchange) -> tools.removeComponent(string(arguments.get("name")))),
 				tool(json, "deploy", "Deploy to AWS",
 						"Deploys the application to AWS, building it first, and gives its address. With an administrator, also"
 								+ " makes the application's first administrator while it has none: the person types its password"

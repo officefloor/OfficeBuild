@@ -140,6 +140,13 @@ public class OfficeBuildTools {
 	static final String CATALOGUE_ANSWER = "OFFICEBUILD_CATALOGUE ";
 
 	/**
+	 * Start of the answer's line of the goals running a component's plug in,
+	 * such as <code>officebuild:install</code>, as
+	 * <code>AbstractComponentMojo.ANSWER_LINE</code>.
+	 */
+	static final String COMPONENT_ANSWER = "OFFICEBUILD_COMPONENT ";
+
+	/**
 	 * Start of the line answering how much of the change the tests ran, as
 	 * <code>CoverageMojo.ANSWER_LINE</code>.
 	 */
@@ -966,7 +973,25 @@ public class OfficeBuildTools {
 			Map<String, Object> used = (Map<String, Object>) service;
 			message.append("* ").append(used.get("service")).append(": ").append(used.get("resources")).append('\n');
 		}
-		message.append('\n').append(switch (String.valueOf(component.get("used"))) {
+		String used = String.valueOf(component.get("used"));
+		List<Object> requires = (List<Object>) component.getOrDefault("requires", List.of());
+		if (!requires.isEmpty()) {
+			message.append("\n## What it requires\n\nAdding it adds these first, if not yet added: ")
+					.append(String.join(", ", requires.stream().map(String::valueOf).toList())).append(".\n");
+		}
+		List<Map<String, Object>> needs = (List<Map<String, Object>>) (Object) component.getOrDefault("needs",
+				List.of());
+		if (!needs.isEmpty() || !requires.isEmpty()) {
+			Map<String, Object> state = null;
+			if ("direct".equals(used) || "through".equals(used)) {
+				state = this.component("needs", name, List.of());
+				answer.put("needs", state.get("needs"));
+			}
+			needs(message, (state != null) && "needs".equals(state.get(STATUS))
+					? (List<Map<String, Object>>) state.get("needs")
+					: needs);
+		}
+		message.append('\n').append(switch (used) {
 		case "direct" -> "The application already uses it, so never add it again.";
 		case "through" -> "The application has it through " + component.get("through")
 				+ ", but it is not yet added in the code. Add it to use it.";
@@ -976,26 +1001,220 @@ public class OfficeBuildTools {
 	}
 
 	/**
-	 * Adds a component to the application's <code>pom.xml</code>. It is then
-	 * added to the code as its guide says.
+	 * Writes the needs of a component, each with whether it is given when known.
+	 */
+	private static void needs(StringBuilder message, List<Map<String, Object>> needs) {
+		if (needs.isEmpty()) {
+			return;
+		}
+		message.append("\n## What it needs\n\n");
+		for (Map<String, Object> need : needs) {
+			message.append("* `").append(need.get("id")).append('`');
+			if (need.get("component") != null) {
+				message.append(" of ").append(need.get("component"));
+			}
+			message.append(", a ").append(need.get("kind")).append(": ").append(need.get("description"));
+			Object state = need.get("state");
+			if ("given".equals(state)) {
+				message.append(" Given.");
+			} else if ("missing".equals(state)) {
+				message.append(" Still missing.");
+			}
+			message.append('\n');
+		}
+		message.append("\nGive a setting with provide. A secret or a file is the person's to give, never yours.\n");
+	}
+
+	/**
+	 * Adds a component to the application's <code>pom.xml</code>, then installs
+	 * it with its plug in, those it requires first. It is then added to the code
+	 * as its guide says.
 	 *
 	 * @param name Name of the component, as listed.
-	 * @return {@link Outcome}: <code>added</code> or <code>already_added</code>.
+	 * @return {@link Outcome}: <code>added</code>, with each need,
+	 *         <code>already_added</code>, or a failure.
 	 * @throws Exception If fails to run Maven.
 	 */
+	@SuppressWarnings("unchecked")
 	public Outcome addComponent(String name) throws Exception {
 		if ((name == null) || name.isBlank()) {
 			return new Outcome(false, "Give the component's name, as listed", Map.of(STATUS, "not_found"));
 		}
+		Path pom = this.folder.resolve(Project.find(this.folder).getModule()).resolve("pom.xml");
+		String before = Files.isRegularFile(pom) ? Files.readString(pom) : null;
 		Map<String, Object> answer = this.catalogue(List.of("-Dofficebuild.name=" + name, PLUGIN + ":add"));
 		Object status = answer.get(STATUS);
-		if ("added".equals(status)) {
-			return new Outcome(true, "Added " + answer.get("name") + " to " + answer.get("pom")
-					+ ". Now add it to the code as its guide says", answer);
-		} else if ("already_added".equals(status)) {
+		if ("already_added".equals(status)) {
 			return new Outcome(true, answer.get("name") + " is already in " + answer.get("pom"), answer);
+		} else if (!"added".equals(status)) {
+			return new Outcome(false, String.valueOf(answer.get("message")), answer);
 		}
-		return new Outcome(false, String.valueOf(answer.get("message")), answer);
+		String added = "Added " + answer.get("name") + " to " + answer.get("pom");
+		if (!Boolean.TRUE.equals(answer.get("plugIn"))) {
+			return new Outcome(true, added + ". Now add it to the code as its guide says", answer);
+		}
+
+		// Install it, those it requires first, else take it out again
+		Map<String, Object> installed = this.component("install", String.valueOf(answer.get("name")), List.of());
+		if (!"installed".equals(installed.get(STATUS))) {
+			if (before != null) {
+				Files.writeString(pom, before);
+			}
+			Map<String, Object> details = new LinkedHashMap<>(installed);
+			details.put(STATUS, "not_installed");
+			return new Outcome(false, "It could not be installed, so is not added: " + installed.get("message"),
+					details);
+		}
+		Map<String, Object> details = new LinkedHashMap<>(answer);
+		details.put("installed", installed.get("installed"));
+		details.put("settings", installed.get("settings"));
+		List<Map<String, Object>> needs = (List<Map<String, Object>>) installed.getOrDefault("needs", List.of());
+		details.put("needs", needs);
+		List<Map<String, Object>> missing = needs.stream().filter((need) -> "missing".equals(need.get("state")))
+				.toList();
+		details.put("missing", missing.stream().map((need) -> need.get("component") + "." + need.get("id")).toList());
+		StringBuilder message = new StringBuilder(added).append(", installing ")
+				.append(String.join(", ", ((List<Object>) installed.get("installed")).stream().map(String::valueOf)
+						.toList()))
+				.append(". Now add it to the code as its guide says.\n");
+		needs(message, needs);
+		return new Outcome(true, message.toString().trim(), details);
+	}
+
+	/**
+	 * Gives a need of a component that is a setting, such as the domain of sign
+	 * in. A secret or file is the person's to give, never the AI's.
+	 *
+	 * @param name  Name of the component whose need it is, as its needs name it.
+	 * @param need  Id of the need.
+	 * @param value Value of the setting.
+	 * @return {@link Outcome}: <code>saved</code>, <code>not_valid</code> with
+	 *         its <code>pattern</code>, <code>not_setting</code>, or a failure.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome provide(String name, String need, String value) throws Exception {
+		if ((name == null) || name.isBlank() || (need == null) || need.isBlank()) {
+			return new Outcome(false, "Give the component and the id of its need, as its needs name them",
+					Map.of(STATUS, "not_setting"));
+		}
+		if ((value == null) || value.isBlank()) {
+			return new Outcome(false, "Give the setting's value", Map.of(STATUS, "not_valid", "need", need));
+		}
+		Map<String, Object> answer = this.component("setting", name,
+				List.of("-Dofficebuild.need=" + need.trim(), "-Dofficebuild.value=" + value.trim()));
+		return switch (String.valueOf(answer.get(STATUS))) {
+		case "saved" -> new Outcome(true, "Saved " + need + " of " + name + " in " + answer.get("settings"), answer);
+		case "not_valid" -> new Outcome(false, "That is not a valid " + need + ". It must match " + answer.get("pattern"),
+				answer);
+		case "not_setting" -> new Outcome(false, need + " is not a setting of " + name
+				+ ". A secret or a file is the person's to give, never yours", answer);
+		default -> new Outcome(false, String.valueOf(answer.get("message")), answer);
+		};
+	}
+
+	/**
+	 * Gives the values a component works out for elsewhere, such as the address
+	 * a provider's console needs, of the application's Region, and its address
+	 * once deployed.
+	 *
+	 * @param name Name of the component.
+	 * @return {@link Outcome}: <code>values</code>, <code>no_region</code>, or a
+	 *         failure.
+	 * @throws Exception If fails to run Maven.
+	 */
+	@SuppressWarnings("unchecked")
+	public Outcome componentValues(String name) throws Exception {
+		if ((name == null) || name.isBlank()) {
+			return new Outcome(false, "Give the component's name, as listed", Map.of(STATUS, "not_added"));
+		}
+		Project project = Project.find(this.folder);
+		List<String> arguments = new ArrayList<>();
+		if (project.getRegion() != null) {
+			arguments.add("-Dofficebuild.region=" + project.getRegion());
+		}
+		Path deployed = project.getDeployedFile("production");
+		if (Files.isRegularFile(deployed)) {
+			String address = mapper.readTree(Files.readString(deployed)).path("address").asString(null);
+			if ((address != null) && !address.isBlank()) {
+				arguments.add("-Dofficebuild.address=" + address);
+			}
+		}
+		Map<String, Object> answer = this.component("values", name, arguments);
+		if (!"values".equals(answer.get(STATUS))) {
+			return new Outcome(false, String.valueOf(answer.get("message")), answer);
+		}
+		List<Map<String, Object>> values = (List<Map<String, Object>>) answer.getOrDefault("values", List.of());
+		if (values.isEmpty()) {
+			return new Outcome(true, name + " gives no values for elsewhere", answer);
+		}
+		StringBuilder message = new StringBuilder("Use each exactly as given, never one of your own:\n");
+		for (Map<String, Object> value : values) {
+			message.append("* `").append(value.get("id")).append("`, ").append(value.get("description")).append(": ")
+					.append(value.get("value")).append('\n');
+		}
+		return new Outcome(true, message.toString().trim(), answer);
+	}
+
+	/**
+	 * Removes a component from the application with its plug in, and those only
+	 * it brought that nothing left requires. What its guide put in the code and
+	 * the front end is then taken out.
+	 *
+	 * @param name Name of the component.
+	 * @return {@link Outcome}: <code>removed</code>, <code>required_by</code>, or
+	 *         a failure.
+	 * @throws Exception If fails to run Maven.
+	 */
+	@SuppressWarnings("unchecked")
+	public Outcome removeComponent(String name) throws Exception {
+		if ((name == null) || name.isBlank()) {
+			return new Outcome(false, "Give the component's name, as listed", Map.of(STATUS, "not_added"));
+		}
+		Map<String, Object> answer = this.component("remove", name, List.of());
+		switch (String.valueOf(answer.get(STATUS))) {
+		case "removed":
+			List<Object> removed = (List<Object>) answer.getOrDefault("removed", List.of(name));
+			return new Outcome(true, "Removed " + String.join(", ", removed.stream().map(String::valueOf).toList())
+					+ ". Now take out of the code and the front end what each one's guide put there,"
+					+ " then build to check nothing still uses them", answer);
+		case "required_by":
+			List<Object> by = (List<Object>) answer.getOrDefault("by", List.of());
+			return new Outcome(false, name + " is still required by "
+					+ String.join(", ", by.stream().map(String::valueOf).toList()) + ", so nothing is removed", answer);
+		default:
+			return new Outcome(false, String.valueOf(answer.get("message")), answer);
+		}
+	}
+
+	/**
+	 * Runs a goal running a component's plug in, in the application's own build,
+	 * and reads its answer.
+	 */
+	private Map<String, Object> component(String goal, String name, List<String> arguments) throws Exception {
+		Project project = Project.find(this.folder);
+		List<String> command = new ArrayList<>(List.of("-B", "-pl", project.getModule(), "-Dofficebuild.name=" + name));
+		command.addAll(arguments);
+		command.add(PLUGIN + ":" + goal);
+		Run run = this.run(project, command, Map.of(), (message) -> {
+		});
+		Map<String, Object> answer = null;
+		for (String line : run.lines) {
+			int index = line.indexOf(COMPONENT_ANSWER);
+			if (index >= 0) {
+				@SuppressWarnings("unchecked")
+				Map<String, Object> read = mapper.readValue(line.substring(index + COMPONENT_ANSWER.length()),
+						Map.class);
+				answer = read;
+			}
+		}
+		if (answer == null) {
+			Outcome failure = run.failure("The plug in of " + name + " failed");
+			Map<String, Object> details = new LinkedHashMap<>(failure.getDetails());
+			details.put(STATUS, "failed");
+			details.put("message", failure.getMessage());
+			return details;
+		}
+		return answer;
 	}
 
 	/**

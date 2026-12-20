@@ -195,7 +195,7 @@ OfficeBuild knows only components, needs, values and installers, never a particu
 **What a description may declare,** each optional:
 
 * **An installer,** a class in its jar that adds the component to the application and removes it again: its settings, never Java. Each component's settings are in a file of its own, `app/src/main/resources/<folder>/<component>.properties`, the folder being the start of its artifact up to the first underscore, such as `officecloud/cognito.properties`, decided on 20 December 2026, so changes made at once rarely conflict and removing a component removes its file. A setting is named by the component reading it, such as `cognito.domain`, so a plug in may set its base's. A component's back end works by being on the class path, as sign in's plug ins do, each found by `officecloud_cognito` and adding its CloudFormation and endpoints to the base's, so removing it is the same change undone. The types an installer, its needs and its values use are in `officecloud_cloudformation`, decided on 20 December 2026: `ComponentInstaller`, `ComponentNeed` and `ComponentValue`, as in Plug ins for components in OfficeCloud's `docs/decisions.md`. Where the component goes in the front end differs in each application, so only the AI places it there, as the guide says.
-* **Needs,** what must be collected before it works, each with a fixed id and kind: a setting the AI may give, such as a domain, a secret the person types, or a file the person gives, such as Google's client file or Apple's key, from which the plug in's own code reads the secret. Secrets go straight to Parameter Store, never through the AI.
+* **Needs,** what must be collected before it works, each with a fixed id and kind: a setting the AI may give, such as a domain, a secret the person types, or a file the person gives, such as Google's client file or Apple's key, from which the plug in's own code reads the secret. Secrets go straight to Parameter Store, never through the AI. Decided on 20 December 2026, a secret is real only once released: running locally, the plug in's own code makes a made up value for each, afresh at each run, so nothing is kept, and the real one is set up as the release goes live, as in Other services set up in OfficeAssistant's `docs/lifecycle.md`. So a team's secret is only ever in AWS, and another computer releasing finds it there.
 * **Values for elsewhere,** such as the callback address and origins a provider's console needs, worked out by the plug in's code from the application, so the AI never guesses an address.
 * **What it requires,** by the names of other components in the catalogue, such as `google` requiring `cognito`, OfficeCloud's base for signing in.
 * **Its kind,** such as `sign-in`, so a feature may ask for any component of that kind.
@@ -222,13 +222,15 @@ OfficeBuild knows only components, needs, values and installers, never a particu
 
 `ComponentPlugIns` holds the work, and loads each installer in the application's class loader, beside the plugin's own types, as `deploy` does.
 
+**The tools,** built on 20 December 2026. Still to build: the made up secrets of a local run, and, for OfficeAssistant while going live, which secrets are in AWS and saving one the person gives, after which `deploy` only checks each is there, rather than taking it from `OFFICECLOUD_SECRET_*`. Each runs one of the goals above, so the AI sees what a developer sees. `add` answers `plugIn` when the component has an installer or requires another, and only then is `install` run, the `pom.xml` put back as it was when it fails, answering `not_installed`. `provide` runs `setting`, and answers `not_setting` for a secret or file, as those are never the AI's. `component_values` gives `values` the Region of the application's `pom.xml`, and its address once deployed, from `deployed.json`. `describe_component` asks `needs` only of a component the application uses. `version_conflict` and `not_approved` wait until a component comes from a BOM other than the platform's.
+
 **The tools,** the same for every component:
 
 | Tool | Does |
 | --- | --- |
 | `describe_component` | As before, with its needs and which are still missing, what it requires, and whether it has the administrator feature |
 | `add_component` | Adds it and what it requires, running each installer. `added`, with each need still missing, `already_added`, `version_conflict` or `not_approved` |
-| `provide` | Collects one need: a setting from the AI, or a secret or file from the person, saved straight to Parameter Store. `saved`, `declined` or `not_valid`, never the value |
+| `provide` | Gives a need that is a setting. `saved`, `not_valid` or `not_setting`. A secret or file is never the AI's, and is taken from the person only while going live, straight to Parameter Store, never through these tools |
 | `component_values` | Its values for elsewhere, such as the callback address for a provider's console |
 | `remove_component` | Runs its remover, takes it and what only it required out, and names what the AI takes out of the front end. `removed` or `required_by` |
 

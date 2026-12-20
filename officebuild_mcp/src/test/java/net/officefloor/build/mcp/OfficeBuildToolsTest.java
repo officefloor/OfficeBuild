@@ -644,6 +644,160 @@ public class OfficeBuildToolsTest {
 		assertTrue(failed.getMessage().contains("Could not resolve"), failed.getMessage());
 	}
 
+	@Test
+	public void describeComponentNeeds() throws Exception {
+		RecordedMaven maven = new RecordedMaven()
+				.answer(0, "[INFO] OFFICEBUILD_CATALOGUE {\"status\":\"described\",\"component\":{\"name\":\"google\","
+						+ "\"guide\":\"# Google\",\"requires\":[\"cognito\"],\"kind\":\"sign-in\","
+						+ "\"needs\":[{\"id\":\"client-file\",\"kind\":\"file\",\"description\":\"Google's client file.\"}],"
+						+ "\"used\":\"direct\"}}")
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"needs\",\"name\":\"google\",\"needs\":["
+						+ "{\"component\":\"cognito\",\"id\":\"domain\",\"kind\":\"setting\",\"description\":\"The domain.\",\"state\":\"missing\"},"
+						+ "{\"component\":\"google\",\"id\":\"client-file\",\"kind\":\"file\",\"description\":\"Google's client file.\",\"state\":\"in_aws\"}]}");
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords)
+				.describeComponent("google");
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertTrue(outcome.getMessage().contains("Adding it adds these first, if not yet added: cognito."),
+				outcome.getMessage());
+		assertTrue(outcome.getMessage().contains("* `domain` of cognito, a setting: The domain. Still missing.\n"
+				+ "* `client-file` of google, a file: Google's client file.\n"), outcome.getMessage());
+		assertEquals(List.of("-B", "-pl", "app", "-Dofficebuild.name=google", OfficeBuildTools.PLUGIN + ":needs"),
+				maven.arguments.get(1));
+
+		// Not yet used, so only what the description says
+		maven = new RecordedMaven().answer(0, "[INFO] OFFICEBUILD_CATALOGUE {\"status\":\"described\",\"component\":{"
+				+ "\"name\":\"google\",\"guide\":\"# Google\",\"needs\":[{\"id\":\"client-file\",\"kind\":\"file\","
+				+ "\"description\":\"Google's client file.\"}],\"used\":\"no\"}}");
+		outcome = new OfficeBuildTools(this.folder, maven, this.passwords).describeComponent("google");
+		assertTrue(outcome.getMessage().contains("* `client-file`, a file: Google's client file.\n"), outcome.getMessage());
+		assertEquals(1, maven.arguments.size(), "Needs not asked of a component not used");
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	public void addComponentInstalls() throws Exception {
+		RecordedMaven maven = new RecordedMaven()
+				.answer(0, "[INFO] OFFICEBUILD_CATALOGUE {\"status\":\"added\",\"name\":\"google\",\"plugIn\":true,\"pom\":\"app/pom.xml\"}")
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"installed\",\"name\":\"google\","
+						+ "\"installed\":[\"cognito\",\"google\"],\"settings\":[\"officecloud/cognito.properties\"],\"needs\":["
+						+ "{\"component\":\"cognito\",\"id\":\"domain\",\"kind\":\"setting\",\"description\":\"The domain.\",\"state\":\"missing\"},"
+						+ "{\"component\":\"google\",\"id\":\"client-file\",\"kind\":\"file\",\"description\":\"Google's client file.\",\"state\":\"in_aws\"}]}");
+		OfficeBuildTools.Outcome added = new OfficeBuildTools(this.folder, maven, this.passwords).addComponent("google");
+		assertTrue(added.isSuccess(), added.getMessage());
+		assertEquals("added", added.getDetails().get("status"));
+		assertEquals(List.of("cognito", "google"), added.getDetails().get("installed"));
+		assertEquals(List.of("cognito.domain"), added.getDetails().get("missing"));
+		assertTrue(added.getMessage().startsWith("Added google to app/pom.xml, installing cognito, google."),
+				added.getMessage());
+		assertEquals(List.of("-B", "-pl", "app", "-Dofficebuild.name=google", OfficeBuildTools.PLUGIN + ":install"),
+				maven.arguments.get(1));
+		assertEquals(2, ((List<Object>) added.getDetails().get("needs")).size());
+	}
+
+	@Test
+	public void addComponentNotInstalled() throws Exception {
+		Path pom = this.folder.resolve("app/pom.xml");
+		String before = Files.readString(pom);
+		RecordedMaven maven = new RecordedMaven() {
+			@Override
+			public int run(Path folder, List<String> arguments, Map<String, String> environment,
+					java.util.function.Consumer<String> output) {
+				if (arguments.contains(OfficeBuildTools.PLUGIN + ":add")) {
+					try {
+						Files.writeString(pom, before.replace("</project>", "<!-- added --></project>"));
+					} catch (java.io.IOException ex) {
+						throw new java.io.UncheckedIOException(ex);
+					}
+				}
+				return super.run(folder, arguments, environment, output);
+			}
+		};
+		((RecordedMaven) maven)
+				.answer(0, "[INFO] OFFICEBUILD_CATALOGUE {\"status\":\"added\",\"name\":\"google\",\"plugIn\":true,\"pom\":\"app/pom.xml\"}")
+				.answer(1, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"failed\",\"name\":\"google\",\"message\":\"The plug in of google failed: no\"}");
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords)
+				.addComponent("google");
+		assertFalse(outcome.isSuccess());
+		assertEquals("not_installed", outcome.getDetails().get("status"));
+		assertEquals(before, Files.readString(pom), "Taken out again");
+	}
+
+	@Test
+	public void provide() throws Exception {
+		RecordedMaven maven = new RecordedMaven()
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"saved\",\"name\":\"cognito\",\"need\":\"domain\","
+						+ "\"settings\":[\"officecloud/cognito.properties\"]}")
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"not_valid\",\"name\":\"cognito\",\"need\":\"domain\","
+						+ "\"pattern\":\"[a-z0-9-]+\"}")
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"not_setting\",\"name\":\"google\",\"need\":\"client-file\"}")
+				.answer(1, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"not_added\",\"name\":\"apple\","
+						+ "\"message\":\"The application does not use apple. Add it with add_component first\"}");
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+
+		OfficeBuildTools.Outcome saved = tools.provide("cognito", "domain", " my shop ");
+		assertTrue(saved.isSuccess(), saved.getMessage());
+		assertEquals(List.of("-B", "-pl", "app", "-Dofficebuild.name=cognito", "-Dofficebuild.need=domain",
+				"-Dofficebuild.value=my shop", OfficeBuildTools.PLUGIN + ":setting"), maven.arguments.get(0));
+
+		OfficeBuildTools.Outcome notValid = tools.provide("cognito", "domain", "My Shop");
+		assertFalse(notValid.isSuccess());
+		assertEquals("not_valid", notValid.getDetails().get("status"));
+		assertTrue(notValid.getMessage().contains("[a-z0-9-]+"), notValid.getMessage());
+
+		assertEquals("not_setting", tools.provide("google", "client-file", "{}").getDetails().get("status"));
+		assertEquals("not_added", tools.provide("apple", "key", "x").getDetails().get("status"));
+
+		// Nothing run without a value
+		assertEquals("not_valid", tools.provide("cognito", "domain", " ").getDetails().get("status"));
+		assertEquals(4, maven.arguments.size());
+	}
+
+	@Test
+	public void componentValues() throws Exception {
+		RecordedMaven maven = new RecordedMaven()
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"values\",\"name\":\"google\",\"values\":["
+						+ "{\"id\":\"redirect\",\"description\":\"Authorised redirect URI\",\"value\":\"https://shop.auth.ap-southeast-2.amazoncognito.com/oauth2/idpresponse\"}]}")
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"values\",\"name\":\"google\",\"values\":[]}");
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+		OfficeBuildTools.Outcome values = tools.componentValues("google");
+		assertTrue(values.isSuccess(), values.getMessage());
+		assertTrue(values.getMessage().contains(
+				"* `redirect`, Authorised redirect URI: https://shop.auth.ap-southeast-2.amazoncognito.com/oauth2/idpresponse"),
+				values.getMessage());
+		assertEquals(List.of("-B", "-pl", "app", "-Dofficebuild.name=google", "-Dofficebuild.region=ap-southeast-2",
+				OfficeBuildTools.PLUGIN + ":values"), maven.arguments.get(0));
+
+		// Once live, its address
+		Path deployed = Project.find(this.folder).getDeployedFile("production");
+		Files.createDirectories(deployed.getParent());
+		Files.writeString(deployed, "{\"address\":\"https://shop.example.com\"}");
+		tools.componentValues("google");
+		assertEquals(List.of("-B", "-pl", "app", "-Dofficebuild.name=google", "-Dofficebuild.region=ap-southeast-2",
+				"-Dofficebuild.address=https://shop.example.com", OfficeBuildTools.PLUGIN + ":values"),
+				maven.arguments.get(1));
+	}
+
+	@Test
+	public void removeComponent() throws Exception {
+		RecordedMaven maven = new RecordedMaven()
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"removed\",\"name\":\"google\",\"removed\":[\"google\",\"cognito\"]}")
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"required_by\",\"name\":\"cognito\",\"by\":[\"password\"]}")
+				.answer(1, "[ERROR] No plugin");
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+		OfficeBuildTools.Outcome removed = tools.removeComponent("google");
+		assertTrue(removed.isSuccess(), removed.getMessage());
+		assertTrue(removed.getMessage().startsWith("Removed google, cognito."), removed.getMessage());
+		assertEquals(List.of("-B", "-pl", "app", "-Dofficebuild.name=google", OfficeBuildTools.PLUGIN + ":remove"),
+				maven.arguments.get(0));
+
+		OfficeBuildTools.Outcome required = tools.removeComponent("cognito");
+		assertFalse(required.isSuccess());
+		assertEquals("required_by", required.getDetails().get("status"));
+		assertTrue(required.getMessage().contains("password"), required.getMessage());
+
+		assertEquals("failed", tools.removeComponent("google").getDetails().get("status"));
+	}
+
 	@TempDir
 	Path folder;
 

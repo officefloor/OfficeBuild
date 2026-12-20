@@ -1,6 +1,7 @@
 package net.officefloor.build.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
@@ -78,6 +79,36 @@ public class CatalogueTemplateTest {
 			components = byName((List<Map<String, Object>>) tools.listComponents().getDetails().get("components"));
 			assertEquals("direct", components.get("password").get("used"));
 			assertEquals("direct", components.get("cognito").get("used"));
+
+			// Google's sign in installed, its domain given, its values worked out, then removed
+			OfficeBuildTools.Outcome google = tools.addComponent("google");
+			assertTrue(google.isSuccess(), google.getMessage());
+			assertEquals(List.of("cognito", "google"), google.getDetails().get("installed"));
+			assertEquals(List.of("google.domain"), google.getDetails().get("missing"));
+			Path cognitoSettings = application.resolve("app/src/main/resources/officecloud/cognito.properties");
+			assertTrue(Files.readString(cognitoSettings).contains("callback.url=/api/auth/callback"),
+					"Installed by its own code");
+			OfficeBuildTools.Outcome notValid = tools.provide("google", "domain", "My Amazon Shop");
+			assertEquals("not_valid", notValid.getDetails().get("status"));
+			assertEquals("not_setting", tools.provide("google", "client-id", "secret").getDetails().get("status"),
+					"A secret is never given by the AI");
+			OfficeBuildTools.Outcome domain = tools.provide("google", "domain", "my-shop");
+			assertTrue(domain.isSuccess(), domain.getMessage());
+			assertTrue(Files.readString(cognitoSettings).contains("domain=my-shop"));
+			assertTrue(tools.describeComponent("google").getMessage().contains("`domain` of google, a setting"),
+					"Needs listed");
+			OfficeBuildTools.Outcome values = tools.componentValues("google");
+			assertTrue(values.isSuccess(), values.getMessage());
+			assertTrue(values.getMessage().contains("https://my-shop.auth.us-east-1.amazoncognito.com/oauth2/idpresponse"),
+					values.getMessage());
+			OfficeBuildTools.Outcome removed = tools.removeComponent("google");
+			assertTrue(removed.isSuccess(), removed.getMessage());
+			assertEquals(List.of("google"), removed.getDetails().get("removed"));
+			assertFalse(Files.readString(application.resolve("app/pom.xml"))
+					.contains("<artifactId>officeauthentication_google</artifactId>"));
+			assertEquals("required_by", tools.removeComponent("cognito").getDetails().get("status"),
+					"Still required by the password");
+			assertEquals("not_added", tools.componentValues("google").getDetails().get("status"));
 
 			// Unknown
 			OfficeBuildTools.Outcome unknown = tools.addComponent("payments");

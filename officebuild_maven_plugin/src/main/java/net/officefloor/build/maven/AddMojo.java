@@ -27,7 +27,9 @@ import org.apache.maven.plugins.annotations.Parameter;
  * <p>
  * The answer is written as one line, <code>OFFICEBUILD_CATALOGUE</code>
  * followed by its JSON: <code>added</code> or <code>already_added</code>, with
- * the component's <code>name</code>, or a failure, <code>not_found</code>,
+ * the component's <code>name</code>, and <code>plugIn</code> when it has an
+ * installer or requires other components, so is then installed with
+ * <code>officebuild:install</code>, or a failure, <code>not_found</code>,
  * <code>not_gathered</code> or <code>not_added</code>, with its
  * <code>message</code>.
  *
@@ -69,6 +71,8 @@ public class AddMojo extends AbstractCatalogueMojo {
 		String artifactId = String.valueOf(component.get("artifactId"));
 		Map<String, Object> answer = new LinkedHashMap<>();
 		answer.put("name", component.get("name"));
+		answer.put("plugIn", component.containsKey("installer")
+				|| !((java.util.List<?>) component.getOrDefault("requires", java.util.List.of())).isEmpty());
 		answer.put("pom", this.project.getBasedir().toPath().getParent()
 				.relativize(this.project.getFile().toPath()).toString());
 		try {
