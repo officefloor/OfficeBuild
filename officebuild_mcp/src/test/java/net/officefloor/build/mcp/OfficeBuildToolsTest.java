@@ -603,13 +603,13 @@ public class OfficeBuildToolsTest {
 				+ "\"component\":{\"name\":\"key-value-store\",\"guide\":\"# Key value store\\n\","
 				+ "\"configuration\":[{\"property\":\"officecloud.dynamodb.table\",\"description\":\"The table\"}],"
 				+ "\"services\":[{\"service\":\"Amazon DynamoDB\",\"resources\":[\"AWS::DynamoDB::Table\"]}],"
-				+ "\"used\":\"through\",\"through\":\"authentication\"}}");
+				+ "\"used\":\"through\",\"through\":\"cognito\"}}");
 		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords)
 				.describeComponent("key-value-store");
 		assertTrue(outcome.isSuccess(), outcome.getMessage());
 		assertEquals("# Key value store\n\n## Configuration\n\n* `officecloud.dynamodb.table`: The table\n"
 				+ "\n## AWS services\n\n* Amazon DynamoDB: [AWS::DynamoDB::Table]\n"
-				+ "\nThe application has it through authentication, but it is not yet added in the code. Add it to use it.",
+				+ "\nThe application has it through cognito, but it is not yet added in the code. Add it to use it.",
 				outcome.getMessage());
 		assertEquals(List.of("-B", "-pl", "app", "-Dofficebuild.name=key-value-store",
 				OfficeBuildTools.PLUGIN + ":catalogue"), maven.arguments.get(0));

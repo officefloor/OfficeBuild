@@ -43,7 +43,7 @@ public class CatalogueTest {
 			"1.0.0");
 
 	private static final Coordinates SIGN_IN = new Coordinates("net.officefloor.cloud",
-			"officecloud_authentication", "1.0.0");
+			"officecloud_cognito", "1.0.0");
 
 	private static final Coordinates STORE = new Coordinates("net.officefloor.cloud", "officecloud_dynamodb",
 			"1.0.0");
@@ -72,7 +72,7 @@ public class CatalogueTest {
 			this.bom(LIBRARY, false, List.of(), SDK);
 			this.bom(OTHERS, true, List.of(), BOOKING);
 			this.jar(folder, HOSTING, "hosting");
-			this.jar(folder, SIGN_IN, "authentication");
+			this.jar(folder, SIGN_IN, "cognito");
 			this.jar(folder, STORE, "key-value-store");
 			this.jar(folder, MODEL, null);
 			this.jar(folder, BOOKING, "booking");
@@ -120,7 +120,7 @@ public class CatalogueTest {
 	public void listsComponentsOfBomsThatDescribeThem(@TempDir Path folder) throws Exception {
 		StandIn repository = new StandIn(folder);
 		Catalogue catalogue = Catalogue.gather(List.of(PLATFORM), repository, null);
-		assertEquals(List.of("hosting", "authentication", "key-value-store"), catalogue.getNames());
+		assertEquals(List.of("hosting", "cognito", "key-value-store"), catalogue.getNames());
 		assertEquals(List.of(PLATFORM.toString(), CLOUD.toString(), LIBRARY.toString()), catalogue.getBoms());
 		assertFalse(repository.read.contains("s3"), "Never downloads a library's jars");
 		assertTrue(repository.read.contains("officecloud_cloudformation"), "Jar without a description is skipped");
@@ -142,7 +142,7 @@ public class CatalogueTest {
 		assertEquals("direct", list.get(0).get("used"));
 		assertEquals("direct", list.get(1).get("used"));
 		assertEquals("through", list.get(2).get("used"));
-		assertEquals("authentication", list.get(2).get("through"), "Named by its component");
+		assertEquals("cognito", list.get(2).get("through"), "Named by its component");
 
 		List<Map<String, Object>> unused = catalogue.list(List.of(new Used(HOSTING.key(), null)));
 		assertEquals("no", unused.get(1).get("used"));
@@ -151,9 +151,9 @@ public class CatalogueTest {
 	@Test
 	public void describesOneInFull(@TempDir Path folder) throws Exception {
 		Catalogue catalogue = Catalogue.gather(List.of(PLATFORM), new StandIn(folder), null);
-		Map<String, Object> signIn = catalogue.describe("authentication", List.of());
-		assertEquals("# Guide of authentication", signIn.get("guide"), "Guide read from the jar");
-		assertEquals("officecloud_authentication", signIn.get("artifactId"));
+		Map<String, Object> signIn = catalogue.describe("cognito", List.of());
+		assertEquals("# Guide of cognito", signIn.get("guide"), "Guide read from the jar");
+		assertEquals("officecloud_cognito", signIn.get("artifactId"));
 		assertEquals("no", signIn.get("used"));
 		assertNull(catalogue.describe("unknown", null));
 	}

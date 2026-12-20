@@ -41,6 +41,12 @@ jobs:
         repository: officefloor/OfficeCloud
         path: OfficeCloud
 
+    - name: Check out OfficeAuthentication
+      uses: actions/checkout@v7
+      with:
+        repository: officefloor/OfficeAuthentication
+        path: OfficeAuthentication
+
     - name: Check out OfficeTemplate
       uses: actions/checkout@v7
       with:
@@ -80,7 +86,7 @@ jobs:
     # build-all.sh, as some tests use parts built after their own
     - name: Build the parts, as build-all.sh does
       run: |
-        for PART in OfficeCloud OfficeTemplate OfficeBuild; do
+        for PART in OfficeCloud OfficeAuthentication OfficeTemplate OfficeBuild; do
           echo "::group::Build $PART"
           "./$PART/build-local.sh"
           echo "::endgroup::"

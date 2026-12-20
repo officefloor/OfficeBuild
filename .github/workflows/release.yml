@@ -92,7 +92,7 @@ jobs:
     # The platform names the versions applications use, so none may be a snapshot
     - name: The platform names only released versions
       run: |
-        for property in officecloud-version template-version; do
+        for property in officecloud-version officeauthentication-version template-version; do
           value="$(mvn -B -ntp -q -N -f platform/pom.xml help:evaluate -Dexpression=$property -DforceStdout)"
           if [[ "$value" == *SNAPSHOT* ]]; then
             echo "The platform's $property is $value. Release it, and name the released version, first." >&2

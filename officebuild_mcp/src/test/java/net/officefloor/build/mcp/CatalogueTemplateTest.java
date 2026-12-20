@@ -44,10 +44,11 @@ public class CatalogueTemplateTest {
 					(List<Map<String, Object>>) listed.getDetails().get("components"));
 			assertEquals("direct", components.get("hosting").get("used"));
 			assertEquals(true, components.get("hosting").get("fromPlatform"));
-			for (String name : List.of("authentication", "key-value-store", "database", "email", "storage")) {
+			for (String name : List.of("cognito", "key-value-store", "database", "email", "storage", "password",
+					"google", "facebook", "apple", "amazon", "linkedin")) {
 				assertEquals("no", components.get(name).get("used"), name);
 			}
-			assertTrue(((List<Object>) components.get("authentication").get("services")).contains("Amazon Cognito"));
+			assertTrue(((List<Object>) components.get("cognito").get("services")).contains("Amazon Cognito"));
 
 			// Guide in full
 			OfficeBuildTools.Outcome hosting = tools.describeComponent("hosting");
@@ -57,16 +58,26 @@ public class CatalogueTemplateTest {
 			assertTrue(hosting.getMessage().endsWith("never add it again."), hosting.getMessage());
 
 			// Sign in added, bringing the key value store for its sessions
-			OfficeBuildTools.Outcome added = tools.addComponent("authentication");
+			OfficeBuildTools.Outcome added = tools.addComponent("cognito");
 			assertTrue(added.isSuccess(), added.getMessage());
 			assertEquals("added", added.getDetails().get("status"));
 			assertTrue(Files.readString(application.resolve("app/pom.xml"))
-					.contains("<artifactId>officecloud_authentication</artifactId>"));
-			assertEquals("already_added", tools.addComponent("authentication").getDetails().get("status"));
+					.contains("<artifactId>officecloud_cognito</artifactId>"));
+			assertEquals("already_added", tools.addComponent("cognito").getDetails().get("status"));
 			components = byName((List<Map<String, Object>>) tools.listComponents().getDetails().get("components"));
-			assertEquals("direct", components.get("authentication").get("used"));
+			assertEquals("direct", components.get("cognito").get("used"));
 			assertEquals("through", components.get("key-value-store").get("used"));
-			assertEquals("authentication", components.get("key-value-store").get("through"));
+			assertEquals("cognito", components.get("key-value-store").get("through"));
+
+			// A way of signing in, from OfficeAuthentication, keeps the base it plugs into
+			assertEquals(true, components.get("password").get("fromPlatform"));
+			OfficeBuildTools.Outcome password = tools.addComponent("password");
+			assertTrue(password.isSuccess(), password.getMessage());
+			assertTrue(Files.readString(application.resolve("app/pom.xml"))
+					.contains("<artifactId>officeauthentication_password</artifactId>"));
+			components = byName((List<Map<String, Object>>) tools.listComponents().getDetails().get("components"));
+			assertEquals("direct", components.get("password").get("used"));
+			assertEquals("direct", components.get("cognito").get("used"));
 
 			// Unknown
 			OfficeBuildTools.Outcome unknown = tools.addComponent("payments");

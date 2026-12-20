@@ -48,6 +48,7 @@
 		<central-publishing-version>0.12.0</central-publishing-version>
 		<revision>1.0.0-SNAPSHOT</revision>
 		<officecloud-version>1.0.0-SNAPSHOT</officecloud-version>
+		<officeauthentication-version>1.0.0-SNAPSHOT</officeauthentication-version>
 		<!-- The template new applications start from, released on its own -->
 		<template-version>1.0.0-SNAPSHOT</template-version>
 		<!-- The front end's Vite plugin, @officefloor/officecloud-vite, released with OfficeCloud -->
@@ -70,6 +71,16 @@
 				<groupId>net.officefloor.cloud</groupId>
 				<artifactId>bom</artifactId>
 				<version>${officecloud-version}</version>
+				<type>pom</type>
+				<scope>import</scope>
+			</dependency>
+			<!-- ================================================ -->
+			<!-- OfficeAuthentication, each way of signing in, as plug ins of officecloud_cognito -->
+			<!-- ================================================ -->
+			<dependency>
+				<groupId>net.officefloor.authentication</groupId>
+				<artifactId>bom</artifactId>
+				<version>${officeauthentication-version}</version>
 				<type>pom</type>
 				<scope>import</scope>
 			</dependency>
