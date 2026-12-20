@@ -798,6 +798,48 @@ public class OfficeBuildToolsTest {
 		assertEquals("failed", tools.removeComponent("google").getDetails().get("status"));
 	}
 
+	@Test
+	public void secrets() throws Exception {
+		RecordedMaven maven = new RecordedMaven().answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"secrets\","
+				+ "\"needs\":[{\"component\":\"google\",\"id\":\"client-secret\",\"state\":\"missing\"}],"
+				+ "\"others\":[],\"missing\":1}");
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords).secrets("person",
+				Map.of(), this.progress::add);
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals(1, outcome.getDetails().get("missing"));
+		assertEquals(List.of("-B", "-pl", "app", OfficeBuildTools.PLUGIN + ":secrets", "-Dofficebuild.profile=person"),
+				maven.arguments.get(0));
+	}
+
+	@Test
+	public void provideSecret() throws Exception {
+		RecordedMaven maven = new RecordedMaven()
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"saved\",\"name\":\"google\","
+						+ "\"need\":\"client-secret\",\"secrets\":[\"cognito.provider.google.client_secret\"]}")
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"not_valid\",\"name\":\"apple\","
+						+ "\"need\":\"key\",\"message\":\"That is not the key file\"}");
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+
+		// A secret only in Maven's environment, never on its command line
+		OfficeBuildTools.Outcome saved = tools.provideSecret("google", "client-secret", "typed-secret", null, null,
+				Map.of(), this.progress::add);
+		assertTrue(saved.isSuccess(), saved.getMessage());
+		assertEquals("typed-secret", maven.environments.get(0).get("OFFICEBUILD_SECRET"));
+		assertTrue(maven.arguments.get(0).stream().noneMatch((argument) -> argument.contains("typed-secret")));
+		assertTrue(maven.arguments.get(0).containsAll(List.of(OfficeBuildTools.PLUGIN + ":provide-secret",
+				"-Dofficebuild.name=google", "-Dofficebuild.need=client-secret")), maven.arguments.get(0).toString());
+		assertFalse(saved.getMessage().contains("typed-secret"));
+
+		// A file by its path
+		Path file = this.folder.resolve("AuthKey.p8");
+		OfficeBuildTools.Outcome notValid = tools.provideSecret("apple", "key", null, file, null, Map.of(),
+				this.progress::add);
+		assertFalse(notValid.isSuccess());
+		assertEquals("That is not the key file", notValid.getMessage());
+		assertTrue(maven.arguments.get(1).contains("-Dofficebuild.file=" + file.toAbsolutePath()));
+		assertFalse(maven.environments.get(1).containsKey("OFFICEBUILD_SECRET"));
+	}
+
 	@TempDir
 	Path folder;
 

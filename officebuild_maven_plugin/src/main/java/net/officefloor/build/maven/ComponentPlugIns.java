@@ -183,6 +183,15 @@ public class ComponentPlugIns {
 	}
 
 	/**
+	 * Obtains the names of the components the application uses.
+	 *
+	 * @return Names, in the order given.
+	 */
+	public List<String> getNames() {
+		return List.copyOf(this.used.keySet());
+	}
+
+	/**
 	 * Obtains the components still requiring a component.
 	 *
 	 * @param name     Name of the component.

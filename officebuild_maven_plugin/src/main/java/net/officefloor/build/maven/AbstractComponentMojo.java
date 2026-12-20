@@ -55,7 +55,7 @@ public abstract class AbstractComponentMojo extends AbstractMojo {
 	/**
 	 * Name of the component.
 	 */
-	@Parameter(property = "officebuild.name", required = true)
+	@Parameter(property = "officebuild.name")
 	String name;
 
 	/**
@@ -84,15 +84,20 @@ public abstract class AbstractComponentMojo extends AbstractMojo {
 
 	@Override
 	public void execute() throws MojoExecutionException, MojoFailureException {
-		String component = this.name.trim();
+		String component = (this.name == null) ? "" : this.name.trim();
+		if (component.isEmpty() && this.isNameRequired()) {
+			throw this.fail(NOT_ADDED, "Name the component with -Dofficebuild.name");
+		}
 		try (URLClassLoader loader = DeployMojo.applicationClassLoader(this.classpathElements)) {
 			ComponentPlugIns plugIns = new ComponentPlugIns(this.used(), this.resourcesDirectory.toPath(), loader);
-			if (plugIns.getUsed(component) == null) {
+			if (!component.isEmpty() && (plugIns.getUsed(component) == null)) {
 				throw this.fail(NOT_ADDED,
 						"The application does not use " + component + ". Add it with add_component first");
 			}
 			Map<String, Object> answer = new LinkedHashMap<>();
-			answer.put("name", component);
+			if (!component.isEmpty()) {
+				answer.put("name", component);
+			}
 			String status = this.run(component, plugIns, answer);
 			this.answer(status, answer);
 		} catch (MojoFailureException ex) {
@@ -100,6 +105,15 @@ public abstract class AbstractComponentMojo extends AbstractMojo {
 		} catch (Exception ex) {
 			throw this.fail(FAILED, "The plug in of " + component + " failed: " + ex.getMessage());
 		}
+	}
+
+	/**
+	 * Indicates whether the goal is of one component, so needs its name.
+	 *
+	 * @return <code>true</code> when the name is needed.
+	 */
+	protected boolean isNameRequired() {
+		return true;
 	}
 
 	/**
@@ -173,7 +187,12 @@ public abstract class AbstractComponentMojo extends AbstractMojo {
 	 * @return {@link MojoFailureException} to throw.
 	 */
 	protected MojoFailureException fail(String status, String message) {
-		this.answer(status, Map.of("name", this.name.trim(), "message", message));
+		Map<String, Object> answer = new LinkedHashMap<>();
+		if ((this.name != null) && !this.name.isBlank()) {
+			answer.put("name", this.name.trim());
+		}
+		answer.put("message", message);
+		this.answer(status, answer);
 		return new MojoFailureException(message);
 	}
 

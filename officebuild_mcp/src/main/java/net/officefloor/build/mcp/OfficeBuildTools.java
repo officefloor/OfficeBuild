@@ -2007,6 +2007,62 @@ public class OfficeBuildTools {
 	}
 
 	/**
+	 * Lists each secret the application reads that the person gives, such as
+	 * Google's client secret, and whether it is in AWS, as
+	 * <code>officebuild:secrets</code> answers, never reading a value. For
+	 * OfficeAssistant while the release goes live, never the AI. The application
+	 * is built first.
+	 *
+	 * @param profile    AWS profile to sign in with, or <code>null</code>.
+	 * @param properties Build properties.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with its <code>status</code>:
+	 *         <code>secrets</code>, with its <code>needs</code>,
+	 *         <code>others</code> and the count <code>missing</code>, or
+	 *         <code>not_connected</code> or <code>failed</code>.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome secrets(String profile, Map<String, String> properties, Consumer<String> progress)
+			throws Exception {
+		return this.answered("secrets", COMPONENT_ANSWER, profile, properties, progress,
+				(answer) -> "secrets".equals(answer.get(STATUS)), "Read the secrets in AWS of ",
+				"Reading the secrets in AWS of ");
+	}
+
+	/**
+	 * Saves a secret or file the person gives straight to AWS, as
+	 * <code>officebuild:provide-secret</code> answers, never through the AI and
+	 * never kept on this computer. The secret goes to Maven in its environment,
+	 * so is never on a command line. For OfficeAssistant while the release goes
+	 * live, never the AI.
+	 *
+	 * @param component  Component whose need it is.
+	 * @param need       Id of the need.
+	 * @param secret     Secret the person typed, or <code>null</code> for a file.
+	 * @param file       File the person gave, or <code>null</code> for a secret.
+	 * @param profile    AWS profile to sign in with, or <code>null</code>.
+	 * @param properties Build properties.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with its <code>status</code>: <code>saved</code>,
+	 *         <code>not_valid</code>, <code>not_secret</code>,
+	 *         <code>not_read</code>, <code>not_connected</code> or
+	 *         <code>failed</code>. Never the value.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome provideSecret(String component, String need, String secret, Path file, String profile,
+			Map<String, String> properties, Consumer<String> progress) throws Exception {
+		Map<String, String> given = new LinkedHashMap<>(properties);
+		given.put("officebuild.name", component);
+		given.put("officebuild.need", need);
+		if (file != null) {
+			given.put("officebuild.file", file.toAbsolutePath().toString());
+		}
+		Map<String, String> environment = (secret != null) ? Map.of("OFFICEBUILD_SECRET", secret) : Map.of();
+		return this.answered("provide-secret", COMPONENT_ANSWER, profile, given, environment, progress,
+				(answer) -> "saved".equals(answer.get(STATUS)), "Saved the secret in AWS for ", "Saving the secret of ");
+	}
+
+	/**
 	 * Reads the account's costs and keeps them in the file
 	 * <code>officebuild.costsFile</code> names, as
 	 * <code>officebuild:costs</code> answers, for {@link #costs()} to read.

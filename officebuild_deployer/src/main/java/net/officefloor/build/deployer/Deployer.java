@@ -1455,6 +1455,73 @@ public class Deployer {
 	 * anything.
 	 */
 	/**
+	 * A secret the application reads that is given, such as a provider's client
+	 * secret, and whether it is in AWS. Never its value.
+	 *
+	 * @param name        Name, under the secrets path.
+	 * @param description What it is, in plain words.
+	 * @param isInAws     Whether it is in AWS.
+	 */
+	public static record ProvidedSecret(String name, String description, boolean isInAws) {
+	}
+
+	/**
+	 * Obtains each provided secret the application reads, and whether it is in
+	 * AWS, reading only whether each is there, never its value.
+	 *
+	 * @return {@link ProvidedSecret} instances.
+	 * @throws Exception If fails to read.
+	 */
+	public List<ProvidedSecret> providedSecrets() throws Exception {
+		Manifest manifest = Manifest.read(this.configuration.deployment);
+		List<ProvidedSecret> provided = new ArrayList<>();
+		List<Manifest.Secret> secrets = manifest.secrets.stream()
+				.filter((secret) -> secret.source == CloudFormationTemplate.SecretSource.PROVIDED).toList();
+		if (secrets.isEmpty()) {
+			return provided;
+		}
+		try (SsmClient ssm = this.client(SsmClient.builder(), this.configuration.region)) {
+			for (Manifest.Secret secret : secrets) {
+				provided.add(new ProvidedSecret(secret.name, secret.description,
+						isParameter(ssm, manifest.parameterName(secret.name))));
+			}
+		}
+		return provided;
+	}
+
+	/**
+	 * Saves provided secrets straight to AWS, such as those the person gives as
+	 * the release goes live. Only secrets the application reads are saved.
+	 * Values are never logged.
+	 *
+	 * @param values Value of each secret, by its name.
+	 * @throws IllegalArgumentException If the application reads no provided
+	 *                                  secret of a name, naming it, with nothing
+	 *                                  saved.
+	 * @throws Exception                If fails to save.
+	 */
+	public void provideSecrets(Map<String, String> values) throws Exception {
+		Manifest manifest = Manifest.read(this.configuration.deployment);
+		List<String> undeclared = new ArrayList<>();
+		for (String name : values.keySet()) {
+			if (manifest.secrets.stream().noneMatch((secret) -> secret.name.equals(name)
+					&& (secret.source == CloudFormationTemplate.SecretSource.PROVIDED))) {
+				undeclared.add(name);
+			}
+		}
+		if (!undeclared.isEmpty()) {
+			throw new IllegalArgumentException("The application reads no secret " + String.join(", ", undeclared));
+		}
+		try (SsmClient ssm = this.client(SsmClient.builder(), this.configuration.region)) {
+			for (Map.Entry<String, String> secret : values.entrySet()) {
+				this.configuration.progress.accept("Saving secret " + secret.getKey());
+				ssm.putParameter((request) -> request.name(manifest.parameterName(secret.getKey()))
+						.type(ParameterType.SECURE_STRING).value(secret.getValue()).overwrite(true));
+			}
+		}
+	}
+
+	/**
 	 * Writes a new made up value of each provided secret a component makes up
 	 * for running locally, such as a provider's client secret, so nothing real is
 	 * needed until released, and nothing is kept between runs. Values are never
