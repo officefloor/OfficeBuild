@@ -31,6 +31,7 @@ import net.officefloor.cloud.cloudformation.AfterDeploymentContext;
 import net.officefloor.cloud.cloudformation.CloudFormationTemplate;
 import net.officefloor.cloud.cloudformation.ComponentDefinition;
 import net.officefloor.cloud.cloudformation.FrontDoor;
+import net.officefloor.cloud.cloudformation.LocalStandInType;
 import net.officefloor.cloud.cloudformation.SeedType;
 import net.officefloor.cloud.cloudformation.SessionLookupType;
 import net.officefloor.cloud.database.DatabaseSeedType;
@@ -94,6 +95,53 @@ public class LocalRunTest {
 	}
 
 	/**
+	 * Whether the stand in was closed once the application stopped.
+	 */
+	static volatile boolean isStandInClosed = false;
+
+	/**
+	 * Stand in for a service the emulator does not serve, answering its setting
+	 * on the application's origin.
+	 */
+	public static class TestStandIn implements LocalStandInType {
+
+		@Override
+		public String getType() {
+			return "local-run-test-stand-in";
+		}
+
+		@Override
+		public Started start(Map<String, Object> settings, Path seed, AfterDeploymentContext context) {
+			isStandInClosed = false;
+			String origin = context.getSetting(FrontDoor.ORIGIN_SETTING);
+			String answer = (String) settings.get("answer");
+			return new Started() {
+
+				@Override
+				public Map<String, com.sun.net.httpserver.HttpHandler> getRoutes() {
+					return Map.of("/.local/test/", (exchange) -> {
+						byte[] bytes = answer.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+						exchange.sendResponseHeaders(200, bytes.length);
+						try (java.io.OutputStream output = exchange.getResponseBody()) {
+							output.write(bytes);
+						}
+					});
+				}
+
+				@Override
+				public Map<String, String> getEnvironment() {
+					return Map.of("TEST_STAND_IN", origin + "/.local/test/");
+				}
+
+				@Override
+				public void close() {
+					isStandInClosed = true;
+				}
+			};
+		}
+	}
+
+	/**
 	 * Makes the application, one component, described as its build describes
 	 * it.
 	 */
@@ -120,6 +168,7 @@ public class LocalRunTest {
 						List.of(Map.of("AttributeName", "pk", "AttributeType", "S")), "KeySchema",
 						List.of(Map.of("AttributeName", "pk", "KeyType", "HASH"))));
 		main.seed("local-run-test", "local-run-test", Map.of());
+		main.localStandIn("local-run-test-stand-in", "local-run-test-stand-in", Map.of("answer", "Stood in"));
 		main.sessionLookup("local-run-test-sessions", "local-run-test-sessions", Map.of("cookie", "test_session"));
 		main.parameter(FrontDoor.ORIGIN_PARAMETER, "Address", FrontDoor.UNKNOWN_ORIGIN);
 		Map<String, Object> variables = new LinkedHashMap<>();
@@ -194,6 +243,10 @@ public class LocalRunTest {
 			// Given what Lambda gives it, reaching the emulator
 			assertEquals("Hello from /api/orders", get(run, "/api/orders"));
 			assertEquals("https://localhost:" + EMULATOR_PORT + " " + run.getAddress(), get(run, "/api/environment"));
+
+			// A stand in served on its origin, which the function reaches, trusting it
+			assertEquals("Stood in", get(run, "/.local/test/"));
+			assertEquals("Stood in", get(run, "/api/stand-in"));
 			assertTrue(lines.stream().anyMatch((line) -> line.startsWith("Opened with table run-test")),
 					lines.toString());
 
@@ -221,6 +274,7 @@ public class LocalRunTest {
 			assertTrue(Files.readString(directory.resolve("work").resolve(LocalRun.CERTIFICATE_FILE))
 					.startsWith("-----BEGIN CERTIFICATE-----"));
 		}
+		assertTrue(isStandInClosed, "Stand in closed as the application stops");
 		assertTrue(Files.exists(directory.resolve("work").resolve(LocalRun.RUN_FILE)),
 				"Kept once stopped, so usage can still be asked");
 

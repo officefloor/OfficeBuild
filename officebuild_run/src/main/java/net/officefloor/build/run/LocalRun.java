@@ -423,6 +423,12 @@ public class LocalRun implements AutoCloseable {
 	private LocalFunctionUrl url;
 
 	/**
+	 * Stand ins for what AWS Emulator does not serve, such as Cognito's sign in
+	 * page.
+	 */
+	private List<net.officefloor.cloud.cloudformation.LocalStandInType.Started> standIns = List.of();
+
+	/**
 	 * Sessions of the application, to record who made each request, or
 	 * <code>null</code> when not recorded.
 	 */
@@ -532,17 +538,50 @@ public class LocalRun implements AutoCloseable {
 			}
 		}
 
+		// Stand ins for what the emulator does not serve, such as Cognito's sign in page
+		try {
+			this.standIns = deployed.startStandIns();
+		} catch (Exception ex) {
+			throw new RunFailure(Status.APPLICATION_NOT_STARTED,
+					"A stand in for running locally did not start: " + ex.getMessage(), ex);
+		}
+
 		// The function, as on Lambda, behind its function URL
 		try {
+
+			// The function URL first, so the function trusts its certificate
+			java.util.concurrent.atomic.AtomicReference<FunctionInvoker> target = new java.util.concurrent.atomic.AtomicReference<>();
+			FunctionInvoker started = (event) -> {
+				FunctionInvoker invoking = target.get();
+				if (invoking == null) {
+					throw new java.io.IOException(config.application + " is still starting");
+				}
+				return invoking.invoke(event);
+			};
+			LocalFunctionUrl.Configuration url = new LocalFunctionUrl.Configuration(started)
+					.port(Integer.parseInt(this.address.substring(this.address.lastIndexOf(':') + 1)));
+			if (deployed.isFrontEnd() && (config.frontEnd != null)) {
+				url.frontEnd(config.frontEnd, deployed.getFunctionPaths().toArray(String[]::new));
+			}
+			Map<String, String> standInEnvironment = new LinkedHashMap<>();
+			for (net.officefloor.cloud.cloudformation.LocalStandInType.Started standIn : this.standIns) {
+				standIn.getRoutes().forEach(url::route);
+				standInEnvironment.putAll(standIn.getEnvironment());
+			}
+			this.url = new LocalFunctionUrl(url);
+
 			Path runner = FunctionProcess.writeRunner(config.work.resolve("runner"));
 			Map<String, String> environment = new LinkedHashMap<>(this.emulator.getEnvironment());
 			environment.putAll(described.getEnvironment());
+			environment.putAll(standInEnvironment);
 			if (this.database != null) {
 				environment.putAll(DatabaseConnect.localEnvironment(this.database.getTarget()));
 			}
-			this.emulator.writeTrustStore(config.work.resolve("truststore.p12"));
+			Path trustStore = config.work.resolve("truststore.p12");
+			this.emulator.writeTrustStore(trustStore);
+			this.trustOwnCertificate(trustStore);
 			String password = AwsEmulator.TRUST_STORE_PASSWORD;
-			String trust = "-Djavax.net.ssl.trustStore=" + config.work.resolve("truststore.p12")
+			String trust = "-Djavax.net.ssl.trustStore=" + trustStore
 					+ " -Djavax.net.ssl.trustStoreType=PKCS12 -Djavax.net.ssl.trustStorePassword=" + password;
 			String options = environment.get("JAVA_TOOL_OPTIONS");
 			environment.put("JAVA_TOOL_OPTIONS", ((options == null) || options.isBlank()) ? trust : options + " " + trust);
@@ -558,12 +597,7 @@ public class LocalRun implements AutoCloseable {
 				invoker = new RequestRecorder(this.function, config.requests,
 						RequestRecorder.endpoints(config.classPath), this.sessions, config.clock);
 			}
-			LocalFunctionUrl.Configuration url = new LocalFunctionUrl.Configuration(invoker)
-					.port(Integer.parseInt(this.address.substring(this.address.lastIndexOf(':') + 1)));
-			if (deployed.isFrontEnd() && (config.frontEnd != null)) {
-				url.frontEnd(config.frontEnd, deployed.getFunctionPaths().toArray(String[]::new));
-			}
-			this.url = new LocalFunctionUrl(url);
+			target.set(invoker);
 			this.writeCertificate(config.work.resolve(CERTIFICATE_FILE));
 			Map<String, Object> running = new LinkedHashMap<>();
 			running.put("address", this.address);
@@ -672,6 +706,30 @@ public class LocalRun implements AutoCloseable {
 	}
 
 	/**
+	 * Adds the application's own certificate to the function's trust store, so
+	 * the function reaches what is served on its origin, such as the stand in
+	 * for Cognito's sign in.
+	 */
+	private void trustOwnCertificate(Path trustStore) throws Exception {
+		java.security.KeyStore store = java.security.KeyStore.getInstance("PKCS12");
+		char[] password = AwsEmulator.TRUST_STORE_PASSWORD.toCharArray();
+		try (java.io.InputStream input = Files.newInputStream(trustStore)) {
+			store.load(input, password);
+		}
+		int index = 0;
+		for (TrustManager manager : this.url.getTrustManagers()) {
+			if (manager instanceof X509TrustManager) {
+				for (X509Certificate certificate : ((X509TrustManager) manager).getAcceptedIssuers()) {
+					store.setCertificateEntry("officebuild-local-run-" + (index++), certificate);
+				}
+			}
+		}
+		try (java.io.OutputStream output = Files.newOutputStream(trustStore)) {
+			store.store(output, password);
+		}
+	}
+
+	/**
 	 * Writes the application's certificate, so a browser can trust only it.
 	 */
 	private void writeCertificate(Path file) throws Exception {
@@ -733,8 +791,10 @@ public class LocalRun implements AutoCloseable {
 	 */
 	@Override
 	public void close() {
-		for (AutoCloseable closing : new AutoCloseable[] { this.url, this.function, this.sessions, this.logGroup,
-				this.logs }) {
+		List<AutoCloseable> closings = new ArrayList<>(
+				java.util.Arrays.asList(this.url, this.function, this.sessions, this.logGroup, this.logs));
+		closings.addAll(this.standIns);
+		for (AutoCloseable closing : closings) {
 			if (closing != null) {
 				try {
 					closing.close();

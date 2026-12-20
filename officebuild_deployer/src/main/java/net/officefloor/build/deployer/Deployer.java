@@ -1028,14 +1028,44 @@ public class Deployer {
 
 		private final AfterDeploymentContext context;
 
+		private final List<net.officefloor.cloud.cloudformation.LocalStandIn> standIns;
+
+		private final Path seed;
+
 		private LocalResult(Function function, boolean isFrontEnd, List<String> functionPaths,
-				List<SessionLookup> sessionLookups, List<String> signIns, AfterDeploymentContext context) {
+				List<SessionLookup> sessionLookups, List<String> signIns, AfterDeploymentContext context,
+				List<net.officefloor.cloud.cloudformation.LocalStandIn> standIns, Path seed) {
 			this.function = function;
 			this.isFrontEnd = isFrontEnd;
 			this.functionPaths = functionPaths;
 			this.sessionLookups = sessionLookups;
 			this.signIns = signIns;
 			this.context = context;
+			this.standIns = standIns;
+			this.seed = seed;
+		}
+
+		/**
+		 * Starts the stand ins the application's parts need locally, for services
+		 * AWS Emulator does not serve, such as Cognito's sign in page.
+		 *
+		 * @return {@link net.officefloor.cloud.cloudformation.LocalStandInType.Started}
+		 *         instances, to close once the application stops.
+		 * @throws Exception If one fails to start, with those started closed.
+		 */
+		public List<net.officefloor.cloud.cloudformation.LocalStandInType.Started> startStandIns() throws Exception {
+			List<net.officefloor.cloud.cloudformation.LocalStandInType.Started> started = new ArrayList<>();
+			try {
+				for (net.officefloor.cloud.cloudformation.LocalStandIn standIn : this.standIns) {
+					started.add(standIn.start(this.seed, this.context));
+				}
+			} catch (Exception ex) {
+				for (net.officefloor.cloud.cloudformation.LocalStandInType.Started closing : started) {
+					closing.close();
+				}
+				throw ex;
+			}
+			return started;
 		}
 
 		/**
@@ -1149,6 +1179,7 @@ public class Deployer {
 			throw new IllegalStateException("Running locally deploys only to AWS Emulator");
 		}
 		Manifest manifest = Manifest.read(this.configuration.deployment);
+		this.writeLocalSecrets(manifest);
 		this.checkProvidedSecrets(manifest);
 
 		// Stacks, in order, without their hosting
@@ -1233,7 +1264,8 @@ public class Deployer {
 		}
 		this.configuration.progress.accept("Deployed " + this.configuration.application + " to run locally");
 		return new LocalResult(function, isFrontEnd, List.copyOf(functionPaths), manifest.sessionLookups,
-				manifest.signIns.stream().map(net.officefloor.cloud.cloudformation.SignIn::getPath).toList(), context);
+				manifest.signIns.stream().map(net.officefloor.cloud.cloudformation.SignIn::getPath).toList(), context,
+				manifest.localStandIns, seed);
 	}
 
 	/**
@@ -1422,6 +1454,30 @@ public class Deployer {
 	 * Checks every secret to provide is given or already kept, before changing
 	 * anything.
 	 */
+	/**
+	 * Writes a new made up value of each provided secret a component makes up
+	 * for running locally, such as a provider's client secret, so nothing real is
+	 * needed until released, and nothing is kept between runs. Values are never
+	 * logged.
+	 */
+	private void writeLocalSecrets(Manifest manifest) {
+		List<Manifest.Secret> local = manifest.secrets.stream()
+				.filter((secret) -> (secret.source == CloudFormationTemplate.SecretSource.PROVIDED)
+						&& (secret.local != null))
+				.toList();
+		if (local.isEmpty()) {
+			return;
+		}
+		try (SsmClient ssm = this.client(SsmClient.builder(), this.configuration.region)) {
+			for (Manifest.Secret secret : local) {
+				this.configuration.progress.accept("Making up secret " + secret.name + " for running locally");
+				String value = secret.local.make();
+				ssm.putParameter((request) -> request.name(manifest.parameterName(secret.name))
+						.type(ParameterType.SECURE_STRING).value(value).overwrite(true));
+			}
+		}
+	}
+
 	private void checkProvidedSecrets(Manifest manifest) {
 		List<String> missing = new ArrayList<>();
 		try (SsmClient ssm = this.client(SsmClient.builder(), this.configuration.region)) {

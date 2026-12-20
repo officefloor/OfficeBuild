@@ -76,10 +76,17 @@ class Manifest {
 
 		final String description;
 
-		private Secret(String name, CloudFormationTemplate.SecretSource source, String description) {
+		/**
+		 * How a made up value is made for running locally, or <code>null</code>.
+		 */
+		final CloudFormationTemplate.LocalSecret local;
+
+		private Secret(String name, CloudFormationTemplate.SecretSource source, String description,
+				CloudFormationTemplate.LocalSecret local) {
 			this.name = name;
 			this.source = source;
 			this.description = description;
+			this.local = local;
 		}
 	}
 
@@ -109,6 +116,8 @@ class Manifest {
 	 * Where a person signs in with a user name and password, when run locally.
 	 */
 	final List<SignIn> signIns;
+
+	final List<net.officefloor.cloud.cloudformation.LocalStandIn> localStandIns;
 
 	/**
 	 * Reads the deployment.
@@ -167,9 +176,11 @@ class Manifest {
 		List<Secret> secrets = new ArrayList<>();
 		for (Object item : (List<Object>) manifest.getOrDefault("Secrets", List.of())) {
 			Map<String, Object> secret = (Map<String, Object>) item;
+			Object local = secret.get("Local");
 			secrets.add(new Secret((String) secret.get("Name"),
 					CloudFormationTemplate.SecretSource.valueOf((String) secret.get("Source")),
-					(String) secret.get("Description")));
+					(String) secret.get("Description"),
+					(local instanceof String) ? CloudFormationTemplate.LocalSecret.valueOf((String) local) : null));
 		}
 		this.secrets = List.copyOf(secrets);
 
@@ -199,6 +210,11 @@ class Manifest {
 			signIns.add(SignIn.load((Map<String, Object>) item, null));
 		}
 		this.signIns = List.copyOf(signIns);
+		List<net.officefloor.cloud.cloudformation.LocalStandIn> standIns = new ArrayList<>();
+		for (Object item : (List<Object>) manifest.getOrDefault("LocalStandIns", List.of())) {
+			standIns.add(net.officefloor.cloud.cloudformation.LocalStandIn.load((Map<String, Object>) item, null));
+		}
+		this.localStandIns = List.copyOf(standIns);
 	}
 
 	/**

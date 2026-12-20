@@ -149,6 +149,42 @@ public class DeployLocallyTest {
 	}
 
 	@UsesAwsEmulatorTest
+	public void makesUpProvidedSecrets(@TempDir Path directory) throws Exception {
+		CloudFormationTemplate application = application();
+		application.secretsPath("/officecloud/local-test");
+		application.requireSecret("cognito.provider.google.client_secret",
+				CloudFormationTemplate.SecretSource.PROVIDED, "Google's client secret",
+				CloudFormationTemplate.LocalSecret.TEXT);
+		application.requireSecret("cognito.provider.apple.private_key", CloudFormationTemplate.SecretSource.PROVIDED,
+				"Apple's key", CloudFormationTemplate.LocalSecret.EC_PRIVATE_KEY);
+		List<String> progress = new ArrayList<>();
+		Path seed = directory.resolve("seed");
+		deployer(directory, application, progress).deployLocally(ORIGIN, seed);
+		String secret = parameter("/officecloud/local-test/cognito.provider.google.client_secret");
+		assertTrue(secret.startsWith("local-"), "Made up");
+		assertTrue(parameter("/officecloud/local-test/cognito.provider.apple.private_key")
+				.startsWith("-----BEGIN PRIVATE KEY-----\n"));
+		assertTrue(progress.stream().noneMatch((line) -> line.contains(secret)), "Value never told");
+
+		// A new one each run, so nothing is kept between runs
+		deployer(directory, application, progress).deployLocally(ORIGIN, seed);
+		assertFalse(secret.equals(parameter("/officecloud/local-test/cognito.provider.google.client_secret")));
+
+		// One the component can not make up is still needed
+		application.requireSecret("payment.key", CloudFormationTemplate.SecretSource.PROVIDED, "The payment key");
+		IllegalStateException missing = assertThrows(IllegalStateException.class,
+				() -> deployer(directory, application, progress).deployLocally(ORIGIN, seed));
+		assertTrue(missing.getMessage().contains("payment.key"), missing.getMessage());
+	}
+
+	private static String parameter(String name) {
+		try (software.amazon.awssdk.services.ssm.SsmClient ssm = emulator
+				.client(software.amazon.awssdk.services.ssm.SsmClient.builder())) {
+			return ssm.getParameter((request) -> request.name(name).withDecryption(true)).parameter().value();
+		}
+	}
+
+	@UsesAwsEmulatorTest
 	public void deploysOnlyWhatTheFunctionUses(@TempDir Path directory) throws Exception {
 		List<String> progress = new ArrayList<>();
 		Path seed = directory.resolve("seed");
