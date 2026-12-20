@@ -1293,6 +1293,160 @@ public class Deployer {
 	}
 
 	/**
+	 * A field of a way an administrator is made, typed on OfficeAssistant's
+	 * page.
+	 *
+	 * @param name     Name the answer is given by.
+	 * @param label    What the person reads.
+	 * @param isSecret Whether it is never shown, such as a password.
+	 */
+	public static record AdministratorField(String name, String label, boolean isSecret) {
+	}
+
+	/**
+	 * A way the live application has of making an administrator.
+	 *
+	 * @param id            Id, such as <code>google</code>.
+	 * @param label         What the person reads.
+	 * @param signInAddress Address to sign in at in the web window, or
+	 *                      <code>null</code> when made from its fields.
+	 * @param fields        {@link AdministratorField} instances to type.
+	 */
+	public static record AdministratorWay(String id, String label, String signInAddress,
+			List<AdministratorField> fields) {
+	}
+
+	/**
+	 * Lists the ways the live application has of making an administrator, as
+	 * the parts that sign people in declared them.
+	 *
+	 * @return {@link AdministratorWay} instances, in the order declared, or
+	 *         <code>null</code> when the application is not deployed.
+	 * @throws Exception If fails to read them.
+	 */
+	public List<AdministratorWay> administratorWays() throws Exception {
+		Manifest manifest = Manifest.read(this.configuration.deployment);
+		AfterDeploymentContext deployed = this.deployedContext(manifest);
+		if (deployed == null) {
+			return null;
+		}
+		String address = this.address(manifest);
+		List<AdministratorWay> ways = new ArrayList<>();
+		for (net.officefloor.cloud.cloudformation.AdministratorWay way : manifest.administratorWays) {
+			List<AdministratorField> fields = new ArrayList<>();
+			if (way.getSignInPath() == null) {
+				for (AfterDeploymentAsk ask : this.administratorWork(manifest, way).getAsks(deployed)) {
+					fields.add(new AdministratorField(ask.getName(), ask.getQuestion(), ask.isSecret()));
+				}
+			}
+			String signIn = (way.getSignInPath() == null) || (address == null) ? null
+					: (address.endsWith("/") ? address.substring(0, address.length() - 1) : address)
+							+ way.getSignInPath();
+			ways.add(new AdministratorWay(way.getId(), way.getLabel(), signIn, List.copyOf(fields)));
+		}
+		return ways;
+	}
+
+	/**
+	 * Outcome of making an administrator.
+	 */
+	public static enum AdministratorMade {
+
+		/**
+		 * Made an administrator.
+		 */
+		added,
+
+		/**
+		 * No one is signed in to the live application with the cookies given.
+		 */
+		not_signed_in,
+
+		/**
+		 * The application has no such way.
+		 */
+		no_such_way,
+
+		/**
+		 * The application is not deployed.
+		 */
+		not_deployed
+	}
+
+	/**
+	 * Makes an administrator of the live application by a way it has. A way
+	 * signing in through the web window finds the person by the session of the
+	 * cookies given, only read. Answers and cookies are never logged.
+	 *
+	 * @param id      Id of the way.
+	 * @param answers Answers to its fields.
+	 * @param cookies Cookies of the live application in the web window.
+	 * @return {@link AdministratorMade}.
+	 * @throws IllegalArgumentException If an answer is not valid, saying why and
+	 *                                  never quoting it.
+	 * @throws Exception                If fails to make the administrator.
+	 */
+	public AdministratorMade addAdministrator(String id, Map<String, String> answers, Map<String, String> cookies)
+			throws Exception {
+		Manifest manifest = Manifest.read(this.configuration.deployment);
+		net.officefloor.cloud.cloudformation.AdministratorWay way = manifest.administratorWays.stream()
+				.filter((candidate) -> candidate.getId().equals(id)).findFirst().orElse(null);
+		if (way == null) {
+			return AdministratorMade.no_such_way;
+		}
+		AfterDeploymentContext deployed = this.deployedContext(manifest);
+		if (deployed == null) {
+			return AdministratorMade.not_deployed;
+		}
+		AfterDeploymentWork work = this.administratorWork(manifest, way);
+
+		// Who signed in, else what was typed
+		Map<String, String> given = new HashMap<>();
+		if (way.getSignInPath() != null) {
+			java.util.Optional<SessionLookupType.SignedIn> signedIn = java.util.Optional.empty();
+			for (SessionLookup lookup : manifest.sessionLookups) {
+				try (SessionLookupType.Sessions sessions = lookup.open(deployed)) {
+					signedIn = sessions.signedIn((cookies == null) ? Map.of() : cookies);
+				}
+				if (signedIn.isPresent()) {
+					break;
+				}
+			}
+			if (signedIn.isEmpty()) {
+				return AdministratorMade.not_signed_in;
+			}
+			given.put(net.officefloor.cloud.cloudformation.AdministratorWay.SIGNED_IN_ANSWER, signedIn.get().user());
+		} else {
+			for (AfterDeploymentAsk ask : work.getAsks(deployed)) {
+				String answer = (answers == null) ? null : answers.get(ask.getName());
+				if ((answer == null) || answer.isEmpty()) {
+					answer = ask.getDefaultAnswer();
+				}
+				String problem = (answer == null) ? "Nothing was typed" : ask.check(answer);
+				if (problem != null) {
+					throw new IllegalArgumentException(ask.getQuestion() + ": " + problem);
+				}
+				given.put(ask.getName(), answer);
+			}
+		}
+		this.configuration.progress.accept("Making an administrator by " + way.getLabel());
+		work.run(this.context(manifest, this.mainOutputs(manifest), this.address(manifest), given));
+		return AdministratorMade.added;
+	}
+
+	/**
+	 * Obtains the work making an administrator by a way.
+	 */
+	private AfterDeploymentWork administratorWork(Manifest manifest,
+			net.officefloor.cloud.cloudformation.AdministratorWay way) {
+		return manifest.afterDeployments.stream().filter((candidate) -> way.getWork().equals(candidate.getType()))
+				.findFirst()
+				.orElseThrow(() -> new IllegalStateException(
+						this.configuration.application + " has no work of type " + way.getWork()))
+				.with(way.getSettings());
+	}
+
+	/**
 	 * Asks the person what the work after deployment needs, checking each
 	 * answer before anything is changed. Answers are never logged.
 	 */

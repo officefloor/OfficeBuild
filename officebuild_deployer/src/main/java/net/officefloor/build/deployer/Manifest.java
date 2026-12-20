@@ -120,6 +120,11 @@ class Manifest {
 	final List<net.officefloor.cloud.cloudformation.LocalStandIn> localStandIns;
 
 	/**
+	 * Ways an administrator of the live application is made.
+	 */
+	final List<net.officefloor.cloud.cloudformation.AdministratorWay> administratorWays;
+
+	/**
 	 * Reads the deployment.
 	 *
 	 * @param directory Directory the key command wrote to.
@@ -215,6 +220,11 @@ class Manifest {
 			standIns.add(net.officefloor.cloud.cloudformation.LocalStandIn.load((Map<String, Object>) item, null));
 		}
 		this.localStandIns = List.copyOf(standIns);
+		List<net.officefloor.cloud.cloudformation.AdministratorWay> ways = new ArrayList<>();
+		for (Object item : (List<Object>) manifest.getOrDefault("AdministratorWays", List.of())) {
+			ways.add(net.officefloor.cloud.cloudformation.AdministratorWay.load((Map<String, Object>) item, null));
+		}
+		this.administratorWays = List.copyOf(ways);
 	}
 
 	/**

@@ -812,6 +812,45 @@ public class OfficeBuildToolsTest {
 	}
 
 	@Test
+	public void signInWays() throws Exception {
+		RecordedMaven maven = new RecordedMaven().answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"ways\","
+				+ "\"ways\":[{\"id\":\"google\",\"label\":\"Google\","
+				+ "\"signInAddress\":\"https://shop.example.com/api/auth/login/google\",\"fields\":[]}]}");
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords).signInWays(null,
+				Map.of(), this.progress::add);
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals(1, ((List<?>) outcome.getDetails().get("ways")).size());
+		assertEquals(List.of("-B", "-pl", "app", OfficeBuildTools.PLUGIN + ":sign-in-ways"), maven.arguments.get(0));
+	}
+
+	@Test
+	public void addAdministrator() throws Exception {
+		RecordedMaven maven = new RecordedMaven()
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"added\",\"way\":\"password\"}")
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"not_signed_in\",\"way\":\"google\","
+						+ "\"message\":\"No one is signed in to shop in the web window. Sign in there, then try again\"}");
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+
+		// What is typed only in Maven's environment, never on its command line
+		OfficeBuildTools.Outcome added = tools.addAdministrator("password",
+				Map.of("user.username", "keeper", "user.password", "typed-password"), null, null, Map.of(),
+				this.progress::add);
+		assertTrue(added.isSuccess(), added.getMessage());
+		assertTrue(maven.environments.get(0).get("OFFICEBUILD_ADMINISTRATOR_ANSWERS").contains("typed-password"));
+		assertTrue(maven.arguments.get(0).stream().noneMatch((argument) -> argument.contains("typed-password")));
+		assertTrue(maven.arguments.get(0).contains("-Dofficebuild.way=password"), maven.arguments.get(0).toString());
+		assertFalse(maven.environments.get(0).containsKey("OFFICEBUILD_COOKIES"));
+
+		// The web window's cookies too
+		OfficeBuildTools.Outcome notSignedIn = tools.addAdministrator("google", Map.of(), "session=live-token", null,
+				Map.of(), this.progress::add);
+		assertFalse(notSignedIn.isSuccess());
+		assertEquals("not_signed_in", notSignedIn.getDetails().get("status"));
+		assertEquals("session=live-token", maven.environments.get(1).get("OFFICEBUILD_COOKIES"));
+		assertTrue(maven.arguments.get(1).stream().noneMatch((argument) -> argument.contains("live-token")));
+	}
+
+	@Test
 	public void provideSecret() throws Exception {
 		RecordedMaven maven = new RecordedMaven()
 				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"saved\",\"name\":\"google\","

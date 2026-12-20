@@ -2063,6 +2063,64 @@ public class OfficeBuildTools {
 	}
 
 	/**
+	 * Lists the ways the live application has of making an administrator, as
+	 * <code>officebuild:sign-in-ways</code> answers: each with its
+	 * <code>id</code> and <code>label</code>, and either the
+	 * <code>signInAddress</code> to open in the web window or the
+	 * <code>fields</code> to show on the page. None when it has no way of
+	 * signing in. For OfficeAssistant, never the AI.
+	 *
+	 * @param profile    AWS profile to sign in with, or <code>null</code>.
+	 * @param properties Build properties.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with its <code>status</code>: <code>ways</code>,
+	 *         <code>not_deployed</code>, <code>not_connected</code> or
+	 *         <code>failed</code>.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome signInWays(String profile, Map<String, String> properties, Consumer<String> progress)
+			throws Exception {
+		return this.answered("sign-in-ways", COMPONENT_ANSWER, profile, properties, progress,
+				(answer) -> "ways".equals(answer.get(STATUS)), "Read the ways of signing in to ",
+				"Reading the ways of signing in to ");
+	}
+
+	/**
+	 * Makes an administrator of the live application by one of its ways, as
+	 * <code>officebuild:add-administrator</code> answers. The answers to its
+	 * fields, and the cookies of the live application in the web window, go to
+	 * Maven in its environment, so are never on a command line, and never pass
+	 * through the AI. For OfficeAssistant, never the AI.
+	 *
+	 * @param way        Id of the way.
+	 * @param answers    Answers to its fields, by name, or empty.
+	 * @param cookies    Cookies of the live application in the web window, as a
+	 *                   browser sends them, or <code>null</code>.
+	 * @param profile    AWS profile to sign in with, or <code>null</code>.
+	 * @param properties Build properties.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with its <code>status</code>: <code>added</code>,
+	 *         <code>not_signed_in</code>, <code>not_valid</code>,
+	 *         <code>no_such_way</code>, <code>not_deployed</code>,
+	 *         <code>not_connected</code> or <code>failed</code>.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome addAdministrator(String way, Map<String, String> answers, String cookies, String profile,
+			Map<String, String> properties, Consumer<String> progress) throws Exception {
+		Map<String, String> given = new LinkedHashMap<>(properties);
+		given.put("officebuild.way", way);
+		Map<String, String> environment = new LinkedHashMap<>();
+		environment.put("OFFICEBUILD_ADMINISTRATOR_ANSWERS",
+				mapper.writeValueAsString((answers == null) ? Map.of() : answers));
+		if (cookies != null) {
+			environment.put("OFFICEBUILD_COOKIES", cookies);
+		}
+		return this.answered("add-administrator", COMPONENT_ANSWER, profile, given, environment, progress,
+				(answer) -> "added".equals(answer.get(STATUS)), "Made an administrator of ",
+				"Making an administrator of ");
+	}
+
+	/**
 	 * Reads the account's costs and keeps them in the file
 	 * <code>officebuild.costsFile</code> names, as
 	 * <code>officebuild:costs</code> answers, for {@link #costs()} to read.

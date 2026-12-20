@@ -24,12 +24,14 @@ import org.junit.jupiter.api.io.TempDir;
 
 import net.officefloor.cloud.awsemulator.AwsEmulatorExtension;
 import net.officefloor.cloud.awsemulator.UsesAwsEmulatorTest;
+import net.officefloor.cloud.cloudformation.AdministratorWay;
 import net.officefloor.cloud.cloudformation.AfterDeploymentContext;
 import net.officefloor.cloud.cloudformation.AfterDeploymentAsk;
 import net.officefloor.cloud.cloudformation.AfterDeploymentType;
 import net.officefloor.cloud.cloudformation.ApplicationAssembly;
 import net.officefloor.cloud.cloudformation.CloudFormationTemplate;
 import net.officefloor.cloud.cloudformation.FrontDoor;
+import net.officefloor.cloud.cloudformation.SessionLookupType;
 import net.officefloor.cloud.cloudformation.Upload;
 import software.amazon.awssdk.awscore.client.builder.AwsClientBuilder;
 import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
@@ -83,6 +85,14 @@ public class DeployerTest {
 			if ("again".equals(settings.get("Mode"))) {
 				return List.of(new AfterDeploymentAsk("test.again", "Again", false, null, null));
 			}
+			if ("fields".equals(settings.get("Mode"))) {
+				return List.of(new AfterDeploymentAsk("test.username", "User name", false, null,
+						(answer) -> answer.contains(" ") ? "No spaces" : null),
+						new AfterDeploymentAsk("test.secret", "Password", true, null, null));
+			}
+			if ("signed-in".equals(settings.get("Mode"))) {
+				return List.of();
+			}
 			return ((deployed != null) || "before".equals(settings.get("Mode"))) ? List.of()
 					: List.of(new AfterDeploymentAsk("test.password", "Test password", true, null,
 							(answer) -> (answer.length() < 12) ? "Use at least 12 characters" : null));
@@ -103,11 +113,38 @@ public class DeployerTest {
 				seen.put("again", context.getAnswer("test.again").orElse("none"));
 				return;
 			}
+			if ("fields".equals(settings.get("Mode"))) {
+				seen.put("administrator", context.getAnswer("test.username").orElse("none"));
+				return;
+			}
+			if ("signed-in".equals(settings.get("Mode"))) {
+				seen.put("signedIn", context.getAnswer(AdministratorWay.SIGNED_IN_ANSWER).orElse("none"));
+				return;
+			}
 			seen.put("answer", context.getAnswer("test.password").orElse("none"));
 			seen.put("bucket", context.getSetting((String) settings.get("Setting")));
 			seen.put("origin", context.getSetting(FrontDoor.ORIGIN_SETTING));
 			seen.put("provided", context.readSecret("provided"));
 			context.writeSecret("after", "written-after");
+		}
+	}
+
+	/**
+	 * Sessions of the live application, finding one person signed in.
+	 */
+	public static class RecordSessions implements SessionLookupType {
+
+		@Override
+		public String getType() {
+			return "deployer-sessions";
+		}
+
+		@Override
+		public Sessions open(Map<String, Object> settings, AfterDeploymentContext context) {
+			String table = (String) settings.get("Table");
+			return (cookies) -> "live-session".equals(cookies.get("session"))
+					? Optional.of(new SignedIn("google_person@" + table, List.of()))
+					: Optional.empty();
 		}
 	}
 
@@ -153,6 +190,11 @@ public class DeployerTest {
 		main.afterDeployment("test:after", "deployer-test", Map.of("Setting", "officecloud.test.bucket"));
 		main.afterDeployment("test:before", "deployer-test",
 				Map.of("Mode", "before", "Setting", "officecloud.test.bucket"));
+
+		// Ways an administrator is made, and the sessions finding who signed in
+		main.administratorWay("password", "User name and password", null, "deployer-test", Map.of("Mode", "fields"));
+		main.administratorWay("google", "Google", "/auth/login/google", "deployer-test", Map.of("Mode", "signed-in"));
+		main.sessionLookup("sessions", "deployer-sessions", Map.of("Table", "sessions"));
 
 		// Front end files
 		main.setComponent("web");
@@ -290,6 +332,38 @@ public class DeployerTest {
 			// Run again on the deployed application, such as adding a user
 			deployer.run("deployer-test", Map.of("Mode", "again"));
 			assertEquals("again-answer", seen.get("again"));
+
+			// The ways an administrator is made, as the parts declared them
+			List<Deployer.AdministratorWay> ways = deployer.administratorWays();
+			assertEquals(List.of(
+					new Deployer.AdministratorWay("password", "User name and password", null,
+							List.of(new Deployer.AdministratorField("test.username", "User name", false),
+									new Deployer.AdministratorField("test.secret", "Password", true))),
+					new Deployer.AdministratorWay("google", "Google", ADDRESS + "/auth/login/google", List.of())),
+					ways);
+
+			// Made from what was typed, checked first
+			IllegalArgumentException poor = assertThrows(IllegalArgumentException.class, () -> deployer
+					.addAdministrator("password", Map.of("test.username", "has space", "test.secret", "x"), Map.of()));
+			assertEquals("User name: No spaces", poor.getMessage());
+			assertEquals("User name: Nothing was typed",
+					assertThrows(IllegalArgumentException.class,
+							() -> deployer.addAdministrator("password", Map.of("test.secret", "x"), Map.of()))
+							.getMessage());
+			assertEquals(Deployer.AdministratorMade.added, deployer.addAdministrator("password",
+					Map.of("test.username", "keeper", "test.secret", "typed-secret"), Map.of()));
+			assertEquals("keeper", seen.get("administrator"));
+			assertFalse(String.join("\n", progress).contains("typed-secret"), "Never logged");
+
+			// Made from who signed in, found by their session
+			assertEquals(Deployer.AdministratorMade.not_signed_in,
+					deployer.addAdministrator("google", Map.of(), Map.of("session", "other")));
+			assertEquals(null, seen.get("signedIn"), "Nothing made");
+			assertEquals(Deployer.AdministratorMade.added,
+					deployer.addAdministrator("google", Map.of(), Map.of("session", "live-session")));
+			assertEquals("google_person@sessions", seen.get("signedIn"));
+			assertFalse(String.join("\n", progress).contains("live-session"), "Never logged");
+			assertEquals(Deployer.AdministratorMade.no_such_way, deployer.addAdministrator("apple", Map.of(), Map.of()));
 
 			// Front end files, without the definition, cached by name
 			try (S3Client s3 = emulator.client(S3Client.builder().forcePathStyle(true))) {
