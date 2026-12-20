@@ -194,7 +194,7 @@ OfficeBuild knows only components, needs, values and installers, never a particu
 
 **What a description may declare,** each optional:
 
-* **An installer,** a class in its jar that adds the component to the application and removes it again: its configuration and its settings in `pom.xml`, such as a dependency's options or a plugin's, never Java. A component's back end works by being on the class path, as sign in's plug ins do, each found by `officecloud_cognito` and adding its CloudFormation and endpoints to the base's, so removing it is the same change undone. The types an installer, its needs and its values use are in `officecloud_cloudformation`, decided on 20 December 2026: `ComponentInstaller`, `ComponentNeed` and `ComponentValue`, as in Plug ins for components in OfficeCloud's `docs/decisions.md`. Where the component goes in the front end differs in each application, so only the AI places it there, as the guide says.
+* **An installer,** a class in its jar that adds the component to the application and removes it again: its settings, never Java. Each component's settings are in a file of its own, `app/src/main/resources/<folder>/<component>.properties`, the folder being the start of its artifact up to the first underscore, such as `officecloud/cognito.properties`, decided on 20 December 2026, so changes made at once rarely conflict and removing a component removes its file. A setting is named by the component reading it, such as `cognito.domain`, so a plug in may set its base's. A component's back end works by being on the class path, as sign in's plug ins do, each found by `officecloud_cognito` and adding its CloudFormation and endpoints to the base's, so removing it is the same change undone. The types an installer, its needs and its values use are in `officecloud_cloudformation`, decided on 20 December 2026: `ComponentInstaller`, `ComponentNeed` and `ComponentValue`, as in Plug ins for components in OfficeCloud's `docs/decisions.md`. Where the component goes in the front end differs in each application, so only the AI places it there, as the guide says.
 * **Needs,** what must be collected before it works, each with a fixed id and kind: a setting the AI may give, such as a domain, a secret the person types, or a file the person gives, such as Google's client file or Apple's key, from which the plug in's own code reads the secret. Secrets go straight to Parameter Store, never through the AI.
 * **Values for elsewhere,** such as the callback address and origins a provider's console needs, worked out by the plug in's code from the application, so the AI never guesses an address.
 * **What it requires,** by the names of other components in the catalogue, such as `google` requiring `cognito`, OfficeCloud's base for signing in.
@@ -209,6 +209,18 @@ OfficeBuild knows only components, needs, values and installers, never a particu
 * **Added first.** Adding a component adds what it requires that is not yet added, in order, running each one's installer and asking for its needs too, so the base is always installed before the plug in. Each is marked `through` the component that brought it, as now.
 * **One version.** What is required resolves to the version the application's BOMs give it, as Maven does. A component from another BOM requiring a version the application's BOMs do not give answers `version_conflict`, naming both, and is not added.
 * **Removed last.** Removing a component another still requires answers `required_by`, naming them. A component added only through others is removed once nothing left requires it, so removing the last sign in plug in removes `cognito` with it. One the application's `pom.xml` names itself is kept.
+
+**The goals running a plug in,** in the application's own build, after `add` puts the component in `pom.xml`. Each answers one line, `OFFICEBUILD_COMPONENT` and its JSON, with `not_added` when the application does not use the component, or `failed`:
+
+| Goal | Does |
+| --- | --- |
+| `install` | Runs the installer of each component it requires, then its own, each able to run again keeping what is set. `installed`, with the components in order, the settings files changed, and each need: a setting `given` or `missing`, a secret or file `in_aws`, checked once connected |
+| `needs` | The same needs, with nothing changed. `needs` |
+| `setting` | Gives a need that is a setting, `-Dofficebuild.need` and `-Dofficebuild.value`, kept in the file of the component reading it. `saved`, `not_valid` with its pattern, or `not_setting`, as a secret is never given here |
+| `values` | Its values for elsewhere, of the Region the application's `pom.xml` gives, or `-Dofficebuild.region`, and `-Dofficebuild.address` once live. `values`, or `no_region` |
+| `remove` | Runs its remover, then that of each component only it brought that nothing left requires, deletes each one's settings file, and takes its dependency out of `pom.xml`. `removed`, with those removed, or `required_by`, naming those still requiring it, with nothing changed |
+
+`ComponentPlugIns` holds the work, and loads each installer in the application's class loader, beside the plugin's own types, as `deploy` does.
 
 **The tools,** the same for every component:
 
