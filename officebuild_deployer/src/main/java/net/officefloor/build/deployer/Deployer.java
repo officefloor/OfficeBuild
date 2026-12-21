@@ -46,6 +46,7 @@ import software.amazon.awssdk.services.cloudformation.model.Output;
 import software.amazon.awssdk.services.cloudformation.model.Parameter;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.cloudformation.model.StackResourceSummary;
+import software.amazon.awssdk.services.cloudformation.model.TemplateStage;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.cloudwatchlogs.model.OutputLogEvent;
 import software.amazon.awssdk.services.codebuild.CodeBuildClient;
@@ -2033,7 +2034,7 @@ public class Deployer {
 	 *             the caller's own rights.
 	 * @return Outputs of the stack.
 	 */
-	private Map<String, String> deployStack(Region region, String name, String templateBody,
+	private Map<String, String> deployStack(Region region, String name, String deployingBody,
 			Map<String, String> parameters, String codeBucket, String role) throws Exception {
 		try (CloudFormationClient cloudFormation = this.client(CloudFormationClient.builder(), region)) {
 
@@ -2050,6 +2051,11 @@ public class Deployer {
 				existing = null;
 			}
 			ChangeSetType type = (existing == null) ? ChangeSetType.CREATE : ChangeSetType.UPDATE;
+
+			// What a component keeps, such as the people signed in, stays when the
+			// component is taken away, so is carried forward as deployed
+			String templateBody = (existing == null) ? deployingBody
+					: this.carryForwardKept(cloudFormation, name, deployingBody);
 
 			// Template, sent or uploaded if large
 			String templateUrl = null;
@@ -2099,6 +2105,25 @@ public class Deployer {
 					true, parts);
 			return outputs(stack);
 		}
+	}
+
+	/**
+	 * Carries forward each resource the stack as deployed keeps that the template
+	 * no longer has, such as the user pool once signing in is taken away. See
+	 * {@link KeptResources}.
+	 *
+	 * @return The template to deploy.
+	 */
+	private String carryForwardKept(CloudFormationClient cloudFormation, String name, String templateBody) {
+		String deployedBody = cloudFormation
+				.getTemplate((request) -> request.stackName(name).templateStage(TemplateStage.ORIGINAL)).templateBody();
+		List<String> kept = new ArrayList<>();
+		String carried = KeptResources.carryForward(name, templateBody, deployedBody, kept);
+		for (String logicalId : kept) {
+			this.configuration.progress
+					.accept("Keeping " + logicalId + " of " + name + ", which is kept until the application is removed");
+		}
+		return carried;
 	}
 
 	private DescribeChangeSetResponse awaitChangeSet(CloudFormationClient cloudFormation, String name,

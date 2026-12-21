@@ -2063,6 +2063,38 @@ public class OfficeBuildTools {
 	}
 
 	/**
+	 * Chooses the domain the application is published at, as
+	 * <code>officebuild:domain</code> answers, keeping it with the code. For
+	 * OfficeAssistant at the first release, once the person is signed in to AWS,
+	 * never the AI.
+	 *
+	 * @param domain     Domain, such as <code>bloom-shop.com</code>,
+	 *                   <code>none</code> for the address CloudFront gives, or
+	 *                   <code>null</code> to read the one kept.
+	 * @param bring      Whether the person brings the domain, bought elsewhere.
+	 * @param profile    AWS profile to sign in with, or <code>null</code>.
+	 * @param properties Build properties.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with its <code>status</code>: <code>ready</code>
+	 *         with its <code>address</code>, <code>cloudfront</code>,
+	 *         <code>name_servers</code> with its <code>nameServers</code>,
+	 *         <code>not_bought</code>, <code>not_valid</code>,
+	 *         <code>not_connected</code> or <code>failed</code>.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome domain(String domain, boolean bring, String profile, Map<String, String> properties,
+			Consumer<String> progress) throws Exception {
+		Map<String, String> given = new LinkedHashMap<>(properties);
+		if (domain != null) {
+			given.put("officebuild.domain", domain);
+		}
+		given.put("officebuild.bring", String.valueOf(bring));
+		return this.answered("domain", COMPONENT_ANSWER, profile, given, progress,
+				(answer) -> "ready".equals(answer.get(STATUS)) || "cloudfront".equals(answer.get(STATUS)),
+				"Chose the domain of ", "Choosing the domain of ");
+	}
+
+	/**
 	 * Lists the ways the live application has of making an administrator, as
 	 * <code>officebuild:sign-in-ways</code> answers: each with its
 	 * <code>id</code> and <code>label</code>, and either the

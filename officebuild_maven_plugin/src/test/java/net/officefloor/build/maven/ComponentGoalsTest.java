@@ -186,6 +186,25 @@ public class ComponentGoalsTest {
 		List<Map<String, Object>> given = (List<Map<String, Object>>) this.answer().get("values");
 		assertEquals("https://my-shop.auth.ap-southeast-2.example.com", given.get(0).get("value"));
 		assertEquals("https://shop.example.com", given.get(1).get("value"));
+
+		// AWS's own address chosen, so the address once live
+		Files.createDirectories(app.resolve("src/main/resources/officecloud"));
+		Files.writeString(app.resolve("src/main/resources/officecloud/lambda.properties"), "domain=\n");
+		values = mojo(new ValuesMojo(), "provider", app);
+		values.region = "ap-southeast-2";
+		values.address = "https://shop.example.com";
+		values.execute();
+		given = (List<Map<String, Object>>) this.answer().get("values");
+		assertEquals("https://shop.example.com", given.get(1).get("value"));
+
+		// Its own domain, known before it is first live, and where it is found
+		Files.writeString(app.resolve("src/main/resources/officecloud/lambda.properties"),
+				"domain=bloom-shop.com\ndomain.zone=Z0123\n");
+		values = mojo(new ValuesMojo(), "provider", app);
+		values.region = "ap-southeast-2";
+		values.execute();
+		given = (List<Map<String, Object>>) this.answer().get("values");
+		assertEquals("https://bloom-shop.com", given.get(1).get("value"));
 	}
 
 	@Test

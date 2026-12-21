@@ -40,7 +40,8 @@ public class ValuesMojo extends AbstractComponentMojo {
 	String region;
 
 	/**
-	 * Address of the application, once live.
+	 * Address of the application, once live. The domain chosen for it is used
+	 * in its place, as that is where it is found, known before it is first live.
 	 */
 	@Parameter(property = "officebuild.address")
 	String address;
@@ -52,7 +53,8 @@ public class ValuesMojo extends AbstractComponentMojo {
 			return NO_REGION;
 		}
 		List<Map<String, Object>> values = new ArrayList<>();
-		String address = ((this.address == null) || this.address.isBlank()) ? null : this.address.trim();
+		String address = DomainMojo.address(this.resourcesDirectory.toPath())
+				.orElse(((this.address == null) || this.address.isBlank()) ? null : this.address.trim());
 		for (ComponentValue value : plugIns.values(component, this.region.trim(), address)) {
 			Map<String, Object> data = new LinkedHashMap<>();
 			data.put("id", value.getId());

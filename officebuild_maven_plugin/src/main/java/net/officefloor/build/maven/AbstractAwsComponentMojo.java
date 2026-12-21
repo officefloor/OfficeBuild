@@ -83,6 +83,23 @@ public abstract class AbstractAwsComponentMojo extends AbstractComponentMojo {
 	AwsAccess access;
 
 	/**
+	 * Obtains the access to AWS, signed in.
+	 *
+	 * @return {@link AwsAccess}.
+	 * @throws MojoFailureException If not signed in, as {@link #NOT_CONNECTED}.
+	 */
+	protected AwsAccess access() throws MojoFailureException {
+		AwsAccess access = (this.access != null) ? this.access
+				: Access.of(this.emulatorPort, this.profile, getLog()::info);
+		try {
+			access.getCredentials().resolveCredentials();
+		} catch (RuntimeException ex) {
+			throw this.fail(NOT_CONNECTED, "Not signed in to AWS. Connect to AWS, then try again");
+		}
+		return access;
+	}
+
+	/**
 	 * Obtains the {@link Deployer} of what was just built, signed in to AWS.
 	 *
 	 * @return {@link Deployer}.
@@ -93,14 +110,8 @@ public abstract class AbstractAwsComponentMojo extends AbstractComponentMojo {
 		Path base = this.baseDirectory.toPath().toAbsolutePath().normalize();
 		Path deployment = (this.outputDirectory != null) ? this.outputDirectory.toPath()
 				: Assembly.defaultDirectory(base, this.environment);
-		AwsAccess access = (this.access != null) ? this.access
-				: Access.of(this.emulatorPort, this.profile, getLog()::info);
 		new Assembly(this.components, base, deployment, getLog());
-		try {
-			access.getCredentials().resolveCredentials();
-		} catch (RuntimeException ex) {
-			throw this.fail(NOT_CONNECTED, "Not signed in to AWS. Connect to AWS, then try again");
-		}
+		AwsAccess access = this.access();
 		return new Deployer(new Deployer.Configuration(deployment, this.application, Region.of(this.region), access)
 				.progress(getLog()::info).emulatorAddress(this.emulatorAddress));
 	}

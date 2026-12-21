@@ -165,6 +165,14 @@ public class DeployerTest {
 	 * <code>us-east-1</code> giving an output to the application's own.
 	 */
 	private static Path deployment(Path directory) throws Exception {
+		return deployment(directory, false);
+	}
+
+	/**
+	 * Writes the deployment, with a resource the component keeps, as the user
+	 * pool is, when <code>isKept</code>.
+	 */
+	private static Path deployment(Path directory, boolean isKept) throws Exception {
 		CloudFormationTemplate main = new CloudFormationTemplate();
 
 		// Stack before, giving an output
@@ -193,6 +201,9 @@ public class DeployerTest {
 				Map.of("Version", "2012-10-17", "Statement", List.of(Map.of("Effect", "Allow", "Principal",
 						Map.of("Service", "lambda.amazonaws.com"), "Action", "sts:AssumeRole")))));
 		main.output("RoleName", CloudFormationTemplate.ref("Role"));
+		if (isKept) {
+			main.addResource("People", "AWS::S3::Bucket", Map.of()).kept();
+		}
 
 		// Secrets, and work after deployment
 		main.secretsPath("/officecloud-deployer-test/" + CloudFormationTemplate.APPLICATION_TOKEN + "/");
@@ -233,6 +244,11 @@ public class DeployerTest {
 	}
 
 	private static Deployer.Configuration configuration(Path directory, List<String> progress) throws Exception {
+		return configuration(directory, progress, false);
+	}
+
+	private static Deployer.Configuration configuration(Path directory, List<String> progress, boolean isKept)
+			throws Exception {
 		Path code = directory.resolve("app.zip");
 		Files.write(code, new byte[] { 'P', 'K', 3, 4, 1, 2, 3 });
 		Path web = directory.resolve("web");
@@ -241,7 +257,7 @@ public class DeployerTest {
 		Files.writeString(web.resolve("index.html"), "<html>Front end</html>");
 		Files.writeString(web.resolve("assets/app-a1b2.js"), "console.log('app');");
 		Files.writeString(web.resolve(".officecloud/component.json"), "{}");
-		return new Deployer.Configuration(deployment(directory), APPLICATION, Region.US_EAST_1, emulatorAccess())
+		return new Deployer.Configuration(deployment(directory, isKept), APPLICATION, Region.US_EAST_1, emulatorAccess())
 				.artifact("app", code).artifact("web", web)
 				.providedSecrets((name) -> "provided".equals(name) ? Optional.of("provided-value") : Optional.empty())
 				.answers((ask) -> switch (ask.getName()) {
@@ -454,6 +470,51 @@ public class DeployerTest {
 			assertEquals("old", ssm.getParameter((request) -> request.name(OTHER_SECRETS_PATH + "removed.secret")
 					.withDecryption(true)).parameter().value(), "Another application's kept");
 			ssm.deleteParameter((request) -> request.name(OTHER_SECRETS_PATH + "removed.secret"));
+		}
+	}
+
+	@UsesAwsEmulatorTest
+	public void keepsWhatIsKeptOnceTakenAway(@TempDir Path directory) throws Exception {
+		Deployer deployer = new Deployer(configuration(directory, new ArrayList<>(), true));
+		String kept;
+		try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
+			try {
+				deployer.deploy();
+				kept = cloudFormation.describeStackResource(
+						(request) -> request.stackName(APPLICATION).logicalResourceId("People"))
+						.stackResourceDetail().physicalResourceId();
+
+				// Its component taken away, so carried forward as it was deployed
+				Path later = Files.createDirectories(directory.resolve("later"));
+				List<String> progress = new ArrayList<>();
+				new Deployer(configuration(later, progress, false)).deploy();
+				assertTrue(progress.contains("Keeping People of " + APPLICATION
+						+ ", which is kept until the application is removed"), String.valueOf(progress));
+				assertEquals(kept,
+						cloudFormation.describeStackResource(
+								(request) -> request.stackName(APPLICATION).logicalResourceId("People"))
+								.stackResourceDetail().physicalResourceId(),
+						"The same, never made again");
+				assertTrue(cloudFormation.getTemplate((request) -> request.stackName(APPLICATION)).templateBody()
+						.contains(CloudFormationTemplate.KEPT_METADATA), "Still kept");
+
+				// Added again, found as it was
+				progress.clear();
+				new Deployer(configuration(Files.createDirectories(directory.resolve("again")), progress, true)).deploy();
+				assertFalse(progress.stream().anyMatch((line) -> line.startsWith("Keeping ")), String.valueOf(progress));
+				assertEquals(kept,
+						cloudFormation.describeStackResource(
+								(request) -> request.stackName(APPLICATION).logicalResourceId("People"))
+								.stackResourceDetail().physicalResourceId());
+			} finally {
+				deployer.destroy();
+			}
+		}
+
+		// Only removing the application deletes it
+		try (S3Client s3 = emulator.client(S3Client.builder())) {
+			assertFalse(s3.listBuckets().buckets().stream().anyMatch((bucket) -> bucket.name().equals(kept)),
+					"Deleted with the application");
 		}
 	}
 
