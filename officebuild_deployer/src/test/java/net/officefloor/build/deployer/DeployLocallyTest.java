@@ -70,6 +70,18 @@ public class DeployLocallyTest {
 			seen.put("seed", seed.toString());
 			seen.put("table", context.getSetting((String) settings.get("Setting")));
 		}
+
+		@Override
+		public void save(Map<String, Object> settings, Path saved, AfterDeploymentContext context) {
+			seen.put("saved", saved.toString());
+			seen.put("saved table", context.getSetting((String) settings.get("Setting")));
+		}
+
+		@Override
+		public void restore(Map<String, Object> settings, Path saved, AfterDeploymentContext context) {
+			seen.put("restored", saved.toString());
+			seen.put("restored table", context.getSetting((String) settings.get("Setting")));
+		}
 	}
 
 	/**
@@ -192,6 +204,22 @@ public class DeployLocallyTest {
 				.client(software.amazon.awssdk.services.ssm.SsmClient.builder())) {
 			return ssm.getParameter((request) -> request.name(name).withDecryption(true)).parameter().value();
 		}
+	}
+
+	@UsesAwsEmulatorTest
+	public void savesThenRestoresEachPartsData(@TempDir Path directory) throws Exception {
+		List<String> progress = new ArrayList<>();
+		Deployer deployer = deployer(directory, application(), progress);
+		deployer.deployLocally(ORIGIN, directory.resolve("seed"));
+		String table = seen.get("table");
+		Path saved = directory.resolve("saved");
+		deployer.saveData(saved);
+		assertEquals(saved.resolve(Deployer.SAVED_DATA).toString(), seen.get("saved"));
+		assertEquals(table, seen.get("saved table"), "Saved from what is deployed");
+		assertEquals(new Deployer.Saved(false, true), Deployer.saved(saved));
+		deployer.restoreData(saved, (name) -> Optional.empty());
+		assertEquals(saved.resolve(Deployer.SAVED_DATA).toString(), seen.get("restored"));
+		assertEquals(table, seen.get("restored table"), "Restored into what is deployed");
 	}
 
 	@UsesAwsEmulatorTest

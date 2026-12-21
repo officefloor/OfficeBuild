@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -283,6 +284,129 @@ public class CodePush {
 	/**
 	 * What Git said, and how it ended.
 	 */
+	/**
+	 * Saves every branch of the repository into a Git bundle, so a save keeps
+	 * the code as it is where the code is kept, including any branch another
+	 * computer pushed.
+	 *
+	 * @param bundle      Bundle file to write.
+	 * @param repository  Address of the repository over HTTPS.
+	 * @param region      Region of the repository.
+	 * @param credentials Credentials to sign with.
+	 * @param certificate Certificate to trust, or <code>null</code>.
+	 * @return {@link Result}: {@link Status#FETCHED} once saved, or
+	 *         {@link Status#NOT_FOUND} when it has no branch, so nothing is
+	 *         written.
+	 * @throws IOException If fails to run Git.
+	 */
+	public static Result bundle(Path bundle, URI repository, Region region, AwsCredentials credentials,
+			Path certificate) throws IOException {
+		Path bare = Files.createTempDirectory("officebuild-save");
+		try {
+			Ran init = plain(bare, "init", "--quiet", "--bare");
+			if (init.exit() != 0) {
+				return new Result(Status.FAILED, init.said());
+			}
+			Ran fetched = git(bare, repository, region, credentials, certificate, "fetch", "--no-tags", "--force",
+					repository.toString(), "+refs/heads/*:refs/heads/*");
+			if (fetched.exit() != 0) {
+				return new Result(Status.FAILED, fetched.said());
+			}
+			if (plain(bare, "for-each-ref", "refs/heads").said().isBlank()) {
+				return new Result(Status.NOT_FOUND, fetched.said());
+			}
+			Ran bundled = plain(bare, "bundle", "create", bundle.toAbsolutePath().toString(), "--branches");
+			return new Result((bundled.exit() == 0) ? Status.FETCHED : Status.FAILED, bundled.said());
+		} finally {
+			delete(bare);
+		}
+	}
+
+	/**
+	 * Pushes every branch of a bundle {@link #bundle} saved into the
+	 * repository, replacing any of the same name.
+	 *
+	 * @param bundle      Bundle file.
+	 * @param repository  Address of the repository over HTTPS.
+	 * @param region      Region of the repository.
+	 * @param credentials Credentials to sign with.
+	 * @param certificate Certificate to trust, or <code>null</code>.
+	 * @return {@link Result}: {@link Status#PUSHED} once pushed.
+	 * @throws IOException If fails to run Git.
+	 */
+	public static Result pushBundle(Path bundle, URI repository, Region region, AwsCredentials credentials,
+			Path certificate) throws IOException {
+		Path bare = Files.createTempDirectory("officebuild-restore");
+		try {
+			Ran init = plain(bare, "init", "--quiet", "--bare");
+			if (init.exit() != 0) {
+				return new Result(Status.FAILED, init.said());
+			}
+			Ran fetched = plain(bare, "fetch", "--quiet", "--no-tags", bundle.toAbsolutePath().toString(),
+					"+refs/heads/*:refs/heads/*");
+			if (fetched.exit() != 0) {
+				return new Result(Status.FAILED, fetched.said());
+			}
+			Ran pushed = git(bare, repository, region, credentials, certificate, "push", "--porcelain",
+					repository.toString(), "+refs/heads/*:refs/heads/*");
+			return new Result((pushed.exit() == 0) ? Status.PUSHED : Status.FAILED, pushed.said());
+		} finally {
+			delete(bare);
+		}
+	}
+
+	/**
+	 * Obtains the commit of a branch in a bundle {@link #bundle} saved.
+	 *
+	 * @param bundle Bundle file.
+	 * @param branch Branch.
+	 * @return Commit, or <code>null</code> if the bundle has no such branch.
+	 * @throws IOException If fails to run Git.
+	 */
+	public static String bundleHead(Path bundle, String branch) throws IOException {
+		Ran listed = plain(bundle.toAbsolutePath().getParent(), "bundle", "list-heads",
+				bundle.toAbsolutePath().toString(), "refs/heads/" + branch);
+		if (listed.exit() != 0) {
+			throw new IOException("The saved code could not be read: " + listed.said());
+		}
+		for (String line : listed.said().split("\n")) {
+			String[] parts = line.strip().split("\\s+");
+			if ((parts.length == 2) && parts[1].equals("refs/heads/" + branch)) {
+				return parts[0];
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Runs Git on this computer only, reaching no repository.
+	 */
+	private static Ran plain(Path folder, String... arguments) throws IOException {
+		List<String> command = new ArrayList<>(List.of("git"));
+		command.addAll(List.of(arguments));
+		Process process = new ProcessBuilder(command).directory(folder.toFile()).redirectErrorStream(true).start();
+		process.getOutputStream().close();
+		ByteArrayOutputStream output = new ByteArrayOutputStream();
+		try (InputStream input = process.getInputStream()) {
+			input.transferTo(output);
+		}
+		try {
+			return new Ran(process.waitFor(), output.toString(StandardCharsets.UTF_8));
+		} catch (InterruptedException ex) {
+			process.destroy();
+			Thread.currentThread().interrupt();
+			throw new IOException("Interrupted running Git", ex);
+		}
+	}
+
+	private static void delete(Path folder) throws IOException {
+		try (java.util.stream.Stream<Path> paths = Files.walk(folder)) {
+			for (Path path : paths.sorted(java.util.Comparator.reverseOrder()).toList()) {
+				Files.deleteIfExists(path);
+			}
+		}
+	}
+
 	private record Ran(int exit, String said) {
 	}
 

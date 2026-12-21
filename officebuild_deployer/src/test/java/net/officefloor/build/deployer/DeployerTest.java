@@ -715,6 +715,51 @@ public class DeployerTest {
 		}
 	}
 
+	@UsesAwsEmulatorTest
+	public void savesThenRestoresTheCodeWithEveryBranch(@TempDir Path directory) throws Exception {
+		Deployer deployer = new Deployer(new Deployer.Configuration(directory, "save-test", Region.US_EAST_1,
+				emulatorAccess()).timing(Duration.ofMillis(100), Duration.ofMinutes(2)));
+		Path saved = directory.resolve("saved");
+		assertFalse(deployer.saveCode(saved), "No repository, so nothing saved");
+		Path project = directory.resolve("project");
+		Files.createDirectories(project);
+		git(project, "init", "-q", "-b", "main");
+		Files.writeString(project.resolve("README.md"), "Shop");
+		git(project, "add", "README.md");
+		git(project, "-c", "user.name=Person", "-c", "user.email=person@example.com", "commit", "-q", "-m", "First");
+		git(project, "branch", "release");
+		git(project, "-c", "user.name=Person", "-c", "user.email=person@example.com", "commit", "-q",
+				"--allow-empty", "-m", "Live");
+		try {
+			deployer.ensureRepository();
+			assertFalse(deployer.saveCode(saved), "No branch, so nothing saved");
+			assertEquals(CodePush.Status.PUSHED, deployer.push(project, "main").status());
+			assertEquals(CodePush.Status.PUSHED, deployer.push(project, "release").status());
+			assertTrue(deployer.saveCode(saved));
+			assertEquals(git(project, "rev-parse", "main"),
+					CodePush.bundleHead(saved.resolve(Deployer.CODE_BUNDLE), "main"));
+
+			// Restored into an account without the repository
+			try (software.amazon.awssdk.services.codecommit.CodeCommitClient codeCommit = emulator
+					.client(software.amazon.awssdk.services.codecommit.CodeCommitClient.builder())) {
+				codeCommit.deleteRepository((request) -> request.repositoryName("save-test"));
+			}
+			assertTrue(deployer.restoreCode(saved));
+			Path other = directory.resolve("other");
+			Files.createDirectories(other);
+			git(other, "init", "-q", "-b", "main");
+			for (String branch : new String[] { "main", "release" }) {
+				assertEquals(CodePush.Status.FETCHED, deployer.fetch(other, branch).status());
+				assertEquals(git(project, "rev-parse", branch), git(other, "rev-parse", CodePush.FETCHED_PREFIX + branch));
+			}
+		} finally {
+			try (software.amazon.awssdk.services.codecommit.CodeCommitClient codeCommit = emulator
+					.client(software.amazon.awssdk.services.codecommit.CodeCommitClient.builder())) {
+				codeCommit.deleteRepository((request) -> request.repositoryName("save-test"));
+			}
+		}
+	}
+
 	static String git(Path folder, String... arguments) throws Exception {
 		List<String> command = new ArrayList<>(List.of("git"));
 		command.addAll(List.of(arguments));

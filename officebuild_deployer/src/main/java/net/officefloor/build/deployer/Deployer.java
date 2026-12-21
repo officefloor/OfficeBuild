@@ -2,6 +2,7 @@ package net.officefloor.build.deployer;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -1688,6 +1689,230 @@ public class Deployer {
 		return kept;
 	}
 
+	/*
+	 * ======================= Save and restore =============================
+	 */
+
+	/**
+	 * File of a save holding every branch of the code's repository.
+	 */
+	public static final String CODE_BUNDLE = "code.bundle";
+
+	/**
+	 * Start of the message when the stack gives no value for a setting, such as
+	 * of a part added since what is deployed.
+	 */
+	private static final String NO_SETTING = "Stack gave no value for setting ";
+
+	/**
+	 * Folder of a save holding each part's data, as seed data.
+	 */
+	public static final String SAVED_DATA = "seed";
+
+	/**
+	 * File of a save naming each secret the person gave, a line of each, never
+	 * its value, so a restore asks for them again.
+	 */
+	public static final String SAVED_SECRETS = "secrets.txt";
+
+	/**
+	 * File of a save naming what was in AWS: a line <code>operations</code>
+	 * when the release pipeline was set up, and <code>deployed</code> when the
+	 * application was deployed.
+	 */
+	public static final String SAVED_STATE = "saved.txt";
+
+	/**
+	 * What a save says was in AWS.
+	 *
+	 * @param isOperations Whether the release pipeline was set up.
+	 * @param isDeployed   Whether the application was deployed.
+	 */
+	public static record Saved(boolean isOperations, boolean isDeployed) {
+	}
+
+	/**
+	 * Reads what a save says was in AWS.
+	 *
+	 * @param saved Folder saved into.
+	 * @return {@link Saved}.
+	 * @throws IOException If fails to read.
+	 */
+	public static Saved saved(Path saved) throws IOException {
+		Path file = saved.resolve(SAVED_STATE);
+		List<String> lines = Files.isRegularFile(file) ? Files.readAllLines(file, StandardCharsets.UTF_8) : List.of();
+		return new Saved(lines.contains("operations"), lines.contains("deployed"));
+	}
+
+	/**
+	 * Saves what is deployed: every branch of the code's repository, each
+	 * part's data as seed data, and the names of the secrets the person gave,
+	 * never a secret's value or a password. What the code makes again, such as
+	 * the stacks and the pipeline, is not saved.
+	 *
+	 * @param saved Folder to save into.
+	 * @throws Exception If fails.
+	 */
+	public void save(Path saved) throws Exception {
+		this.saveCode(saved);
+		this.saveData(saved);
+	}
+
+	/**
+	 * Saves every branch of the code's repository, including any another
+	 * computer pushed. Nothing is saved when there is no repository.
+	 *
+	 * @param saved Folder to save into.
+	 * @return <code>true</code> if saved.
+	 * @throws Exception If fails.
+	 */
+	public boolean saveCode(Path saved) throws Exception {
+		Files.createDirectories(saved);
+		URI repository = this.repository();
+		if (repository != null) {
+			this.configuration.progress.accept("Saving the code of " + this.configuration.application);
+			CodePush.Result bundled = CodePush.bundle(saved.resolve(CODE_BUNDLE), repository,
+					this.configuration.region, this.configuration.access.getCredentials().resolveCredentials(),
+					this.configuration.access.getCertificate().orElse(null));
+			if ((bundled.status() != CodePush.Status.FETCHED) && (bundled.status() != CodePush.Status.NOT_FOUND)) {
+				throw new IllegalStateException("The code could not be saved: " + bundled.output());
+			}
+			return bundled.status() == CodePush.Status.FETCHED;
+		}
+		return false;
+	}
+
+	/**
+	 * Saves each part's data as seed data, with what was in AWS, and the names
+	 * of the secrets the person gave, never a secret's value or a password.
+	 *
+	 * @param saved Folder to save into.
+	 * @throws Exception If fails.
+	 */
+	public void saveData(Path saved) throws Exception {
+		Files.createDirectories(saved);
+		Manifest manifest = Manifest.read(this.configuration.deployment, this.configuration.application);
+		AfterDeploymentContext deployed = this.deployedContext(manifest);
+		List<String> state = new ArrayList<>();
+		if (this.operationsStatus() != Operations.Status.none) {
+			state.add("operations");
+		}
+		if (deployed != null) {
+			state.add("deployed");
+		}
+		Files.writeString(saved.resolve(SAVED_STATE), state.isEmpty() ? "" : String.join("\n", state) + "\n",
+				StandardCharsets.UTF_8);
+		if (deployed == null) {
+			return; // nothing deployed, so no data
+		}
+		Path data = saved.resolve(SAVED_DATA);
+		for (Seed seed : manifest.seeds) {
+			this.configuration.progress.accept("Saving " + seed.getId());
+			try {
+				seed.saveData(data, deployed);
+			} catch (IllegalStateException ex) {
+				if ((ex.getMessage() == null) || !ex.getMessage().startsWith(NO_SETTING)) {
+					throw ex;
+				}
+				// Added since what is deployed, so nothing of it to save
+				this.configuration.progress.accept("Not saving " + seed.getId() + ", as it is not deployed");
+			}
+		}
+		List<String> given = new ArrayList<>();
+		for (ProvidedSecret secret : this.providedSecrets()) {
+			if (secret.isInAws()) {
+				given.add(secret.name());
+			}
+		}
+		Files.writeString(saved.resolve(SAVED_SECRETS), given.isEmpty() ? "" : String.join("\n", given) + "\n",
+				StandardCharsets.UTF_8);
+	}
+
+	/**
+	 * Names the secrets a save says the person gave, so a restore asks for
+	 * them again.
+	 *
+	 * @param saved Folder saved into.
+	 * @return Names of the secrets.
+	 * @throws IOException If fails to read.
+	 */
+	public static List<String> savedSecrets(Path saved) throws IOException {
+		Path file = saved.resolve(SAVED_SECRETS);
+		return Files.isRegularFile(file)
+				? Files.readAllLines(file, StandardCharsets.UTF_8).stream().filter((line) -> !line.isBlank()).toList()
+				: List.of();
+	}
+
+	/**
+	 * Restores the code's repository of a save, making it when not in the
+	 * account, with every branch saved. Nothing is done when the save has no
+	 * code.
+	 *
+	 * @param saved Folder saved into.
+	 * @return <code>true</code> if restored, <code>false</code> if the save has
+	 *         no code.
+	 * @throws Exception If fails.
+	 */
+	public boolean restoreCode(Path saved) throws Exception {
+		Path bundle = saved.resolve(CODE_BUNDLE);
+		if (!Files.isRegularFile(bundle)) {
+			return false;
+		}
+		this.ensureRepository();
+		this.configuration.progress.accept("Restoring the code of " + this.configuration.application);
+		CodePush.Result pushed = CodePush.pushBundle(bundle, this.repository(), this.configuration.region,
+				this.configuration.access.getCredentials().resolveCredentials(),
+				this.configuration.access.getCertificate().orElse(null));
+		if (pushed.status() != CodePush.Status.PUSHED) {
+			throw new IllegalStateException("The code could not be restored: " + pushed.output());
+		}
+		return true;
+	}
+
+	/**
+	 * Restores each part's data of a save into what was just deployed. What was
+	 * never saved, such as a user's password, comes from the answers.
+	 *
+	 * @param saved   Folder saved into.
+	 * @param answers Answer of each name, or empty when not given.
+	 * @throws Exception If fails, or nothing is deployed.
+	 */
+	public void restoreData(Path saved, Function<String, Optional<String>> answers) throws Exception {
+		Manifest manifest = Manifest.read(this.configuration.deployment, this.configuration.application);
+		Map<String, String> outputs = this.mainOutputs(manifest);
+		if (outputs.isEmpty()) {
+			throw new IllegalStateException("Nothing is deployed to restore into");
+		}
+		AfterDeploymentContext deployed = this.context(manifest, outputs, outputs.get(FrontDoor.ADDRESS_OUTPUT),
+				answers);
+		Path data = saved.resolve(SAVED_DATA);
+		for (Seed seed : manifest.seeds) {
+			this.configuration.progress.accept("Restoring " + seed.getId());
+			seed.restoreData(data, deployed);
+		}
+	}
+
+	/**
+	 * Waits for the pipeline's run of a commit to end.
+	 *
+	 * @param commit  Commit the run deploys.
+	 * @param timeout Longest to wait.
+	 * @return {@link Operations.Run} it ended with.
+	 * @throws InterruptedException If interrupted.
+	 */
+	public Operations.Run awaitRun(String commit, Duration timeout) throws InterruptedException {
+		long end = System.currentTimeMillis() + timeout.toMillis();
+		Operations.Run run;
+		do {
+			run = this.run(commit).run();
+			if ((run != Operations.Run.running) && (run != Operations.Run.none)) {
+				return run;
+			}
+			Thread.sleep(this.configuration.pollInterval.toMillis());
+		} while (System.currentTimeMillis() < end);
+		return run;
+	}
+
 	/**
 	 * Creates the {@link AfterDeploymentContext} of what is already deployed.
 	 *
@@ -2313,6 +2538,14 @@ public class Deployer {
 	 */
 	private AfterDeploymentContext context(Manifest manifest, Map<String, String> mainOutputs, String address,
 			Map<String, String> answers) {
+		return this.context(manifest, mainOutputs, address, (name) -> Optional.ofNullable(answers.get(name)));
+	}
+
+	/**
+	 * Creates the {@link AfterDeploymentContext}, its answers found by name.
+	 */
+	private AfterDeploymentContext context(Manifest manifest, Map<String, String> mainOutputs, String address,
+			Function<String, Optional<String>> answers) {
 		Deployer deployer = this;
 		return new AfterDeploymentContext() {
 
@@ -2326,7 +2559,7 @@ public class Deployer {
 				}
 				String value = mainOutputs.get(CloudFormationTemplate.settingOutput(name));
 				if (value == null) {
-					throw new IllegalStateException("Stack gave no value for setting " + name);
+					throw new IllegalStateException(NO_SETTING + name);
 				}
 				return value;
 			}
@@ -2359,7 +2592,7 @@ public class Deployer {
 
 			@Override
 			public Optional<String> getAnswer(String name) {
-				return Optional.ofNullable(answers.get(name));
+				return answers.apply(name);
 			}
 
 			@Override

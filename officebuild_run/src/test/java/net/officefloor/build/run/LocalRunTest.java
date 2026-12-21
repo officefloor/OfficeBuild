@@ -74,6 +74,14 @@ public class LocalRunTest {
 				throw new IllegalArgumentException("Seed data broken.json key order-1 field total must be text");
 			}
 		}
+
+		@Override
+		public void save(Map<String, Object> settings, Path saved, AfterDeploymentContext context) {
+		}
+
+		@Override
+		public void restore(Map<String, Object> settings, Path saved, AfterDeploymentContext context) {
+		}
 	}
 
 	/**
