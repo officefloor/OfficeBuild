@@ -42,10 +42,12 @@ cp Dockerfile "$CONTEXT/"
 unzip -q "$TEMPLATE" -d "$CONTEXT/app"
 REGISTRY=""
 if [[ "$VERSION" == *-SNAPSHOT ]]; then
-	# Only what is built on this computer: OfficeBuild, OfficeCloud, and the
-	# version of OfficeFloor OfficeCloud names, without its tutorials
+	# Only what is built on this computer: OfficeBuild, OfficeCloud,
+	# OfficeAuthentication, and the version of OfficeFloor OfficeCloud names,
+	# without its tutorials
 	mkdir -p "$CONTEXT/m2/net/officefloor"
-	cp -r "$M2/net/officefloor/build" "$M2/net/officefloor/cloud" "$CONTEXT/m2/net/officefloor/"
+	cp -r "$M2/net/officefloor/build" "$M2/net/officefloor/cloud" "$M2/net/officefloor/authentication" \
+		"$CONTEXT/m2/net/officefloor/"
 	CLOUD="$(sed -n 's|.*<officecloud-version>\(.*\)</officecloud-version>.*|\1|p' ../platform/pom.xml | head -1)"
 	OFFICEFLOOR="$(sed -n 's|.*<officefloor-version>\(.*\)</officefloor-version>.*|\1|p' \
 		"$M2/net/officefloor/cloud/bom/$CLOUD/bom-$CLOUD.pom" | head -1)"
@@ -54,7 +56,7 @@ if [[ "$VERSION" == *-SNAPSHOT ]]; then
 		exit 1
 	fi
 	(cd "$M2" && find net/officefloor -path net/officefloor/build -prune -o -path net/officefloor/cloud -prune \
-		-o -path net/officefloor/tutorial -prune -o -type d -name "$OFFICEFLOOR" -print) \
+		-o -path net/officefloor/authentication -prune -o -path net/officefloor/tutorial -prune -o -type d -name "$OFFICEFLOOR" -print) \
 		| while read -r folder; do
 			mkdir -p "$CONTEXT/m2/$(dirname "$folder")"
 			cp -r "$M2/$folder" "$CONTEXT/m2/$folder"

@@ -81,12 +81,18 @@ class Manifest {
 		 */
 		final CloudFormationTemplate.LocalSecret local;
 
+		/**
+		 * Components declaring it: the first provides it, the rest reuse it.
+		 */
+		final List<String> components;
+
 		private Secret(String name, CloudFormationTemplate.SecretSource source, String description,
-				CloudFormationTemplate.LocalSecret local) {
+				CloudFormationTemplate.LocalSecret local, List<String> components) {
 			this.name = name;
 			this.source = source;
 			this.description = description;
 			this.local = local;
+			this.components = components;
 		}
 	}
 
@@ -95,6 +101,11 @@ class Manifest {
 	final List<Stack> stacks;
 
 	final String secretsPath;
+
+	/**
+	 * Name of the application, filled in where its secrets are kept.
+	 */
+	private final String application;
 
 	final List<Secret> secrets;
 
@@ -131,8 +142,22 @@ class Manifest {
 	 * @return {@link Manifest}.
 	 * @throws IOException If fails to read.
 	 */
-	@SuppressWarnings("unchecked")
 	static Manifest read(Path directory) throws IOException {
+		return read(directory, null);
+	}
+
+	/**
+	 * Reads the deployment of an application, its name filled in where its
+	 * secrets are kept.
+	 *
+	 * @param directory   Directory the key command wrote to.
+	 * @param application Name of the application, or <code>null</code> when
+	 *                    no secret is named.
+	 * @return {@link Manifest}.
+	 * @throws IOException If fails to read.
+	 */
+	@SuppressWarnings("unchecked")
+	static Manifest read(Path directory, String application) throws IOException {
 		Path file = directory.resolve(ApplicationAssembly.MANIFEST_FILE);
 		if (!Files.isRegularFile(file)) {
 			throw new IOException("No deployment at " + directory + ". Run the key command, officebuild:assemble, first");
@@ -145,11 +170,12 @@ class Manifest {
 			throw new IOException(
 					file + " is version " + manifest.get("Version") + ", which this OfficeBuild cannot deploy");
 		}
-		return new Manifest(directory, manifest);
+		return new Manifest(directory, manifest, application);
 	}
 
 	@SuppressWarnings("unchecked")
-	private Manifest(Path directory, Map<String, Object> manifest) throws IOException {
+	private Manifest(Path directory, Map<String, Object> manifest, String application) throws IOException {
+		this.application = application;
 		this.components = List.copyOf((List<String>) manifest.getOrDefault("Components", List.of()));
 
 		// Stacks, in the order to deploy
@@ -182,10 +208,12 @@ class Manifest {
 		for (Object item : (List<Object>) manifest.getOrDefault("Secrets", List.of())) {
 			Map<String, Object> secret = (Map<String, Object>) item;
 			Object local = secret.get("Local");
+			Object components = secret.get("Components");
 			secrets.add(new Secret((String) secret.get("Name"),
 					CloudFormationTemplate.SecretSource.valueOf((String) secret.get("Source")),
 					(String) secret.get("Description"),
-					(local instanceof String) ? CloudFormationTemplate.LocalSecret.valueOf((String) local) : null));
+					(local instanceof String) ? CloudFormationTemplate.LocalSecret.valueOf((String) local) : null,
+					(components instanceof List) ? List.copyOf((List<String>) components) : List.of()));
 		}
 		this.secrets = List.copyOf(secrets);
 
@@ -234,10 +262,34 @@ class Manifest {
 	 * @return Parameter Store name.
 	 */
 	String parameterName(String name) {
+		return this.secretsPath() + name;
+	}
+
+	/**
+	 * Obtains the Parameter Store path the secrets are under, with the
+	 * application's name filled in.
+	 *
+	 * @return Path, ending with <code>/</code>.
+	 */
+	String secretsPath() {
 		if (this.secretsPath == null) {
-			throw new IllegalStateException("Secret " + name + " is used, but no secrets module gives the path");
+			throw new IllegalStateException("Secrets are used, but no secrets module gives the path");
 		}
-		return this.secretsPath.endsWith("/") ? this.secretsPath + name : this.secretsPath + "/" + name;
+		if (CloudFormationTemplate.isApplicationSecretsPath(this.secretsPath) && (this.application == null)) {
+			throw new IllegalStateException("The application is not named, so its secrets can not be found");
+		}
+		return CloudFormationTemplate.secretsPath(this.secretsPath,
+				(this.application == null) ? "" : this.application);
+	}
+
+	/**
+	 * Indicates whether the secrets are under the application's own path, so
+	 * whatever is under it is the application's alone.
+	 *
+	 * @return <code>true</code> if the application's own.
+	 */
+	boolean isOwnSecretsPath() {
+		return CloudFormationTemplate.isApplicationSecretsPath(this.secretsPath);
 	}
 
 }

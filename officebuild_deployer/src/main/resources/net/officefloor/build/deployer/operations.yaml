@@ -319,6 +319,12 @@ Resources:
               - Effect: Allow
                 Action: [ssm:GetParameter, ssm:PutParameter]
                 Resource: !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/officecloud/*
+              # Removing the secrets no longer used, only under the application's own path
+              - Effect: Allow
+                Action: [ssm:GetParametersByPath, ssm:DeleteParameter]
+                Resource:
+                  - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/officecloud/${Application}
+                  - !Sub arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/officecloud/${Application}/*
               # The work after deployment: sign in and email
               - Effect: Allow
                 Action:

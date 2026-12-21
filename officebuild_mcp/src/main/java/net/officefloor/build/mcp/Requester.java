@@ -81,6 +81,11 @@ public class Requester {
 	 */
 	private static final Duration TIMEOUT = Duration.ofSeconds(30);
 
+	/**
+	 * Most addresses a sign in sends on through.
+	 */
+	private static final int MAX_SIGN_IN_HOPS = 5;
+
 	private static final ObjectMapper mapper = new ObjectMapper();
 
 	/**
@@ -276,6 +281,23 @@ public class Requester {
 					.POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
 			HttpResponse<byte[]> response = this.client.send(request, HttpResponse.BodyHandlers.ofByteArray());
 			keep(jar, response);
+
+			// A sign in may send on through the application's own addresses, such as
+			// through a stand in for a provider, keeping the cookies each sets
+			for (int hop = 0; (hop < MAX_SIGN_IN_HOPS) && isRedirect(response.statusCode()); hop++) {
+				URI next = this.onApplication(request.uri(), response.headers().firstValue("Location").orElse(null));
+				if (next == null) {
+					return refused("not_signed_in", who + " could not be signed in: the sign in sent elsewhere");
+				}
+				HttpRequest.Builder follow = HttpRequest.newBuilder(next).timeout(TIMEOUT).GET();
+				String cookie = cookieHeader(jar);
+				if (!cookie.isEmpty()) {
+					follow.header("Cookie", cookie);
+				}
+				request = follow.build();
+				response = this.client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+				keep(jar, response);
+			}
 			if ((response.statusCode() != 200) || jar.isEmpty()) {
 				return refused("not_signed_in", who + " could not be signed in: the sign in answered "
 						+ response.statusCode());
@@ -289,6 +311,36 @@ public class Requester {
 		this.cookies.put(who, jar);
 		this.sessions.put(who, Set.copyOf(jar.keySet()));
 		return null;
+	}
+
+	/**
+	 * Indicates whether a status sends on to another address.
+	 */
+	private static boolean isRedirect(int status) {
+		return (status == 301) || (status == 302) || (status == 303) || (status == 307) || (status == 308);
+	}
+
+	/**
+	 * Resolves where a sign in sends on to, only when on the application.
+	 *
+	 * @param from     Address answered.
+	 * @param location Location given.
+	 * @return Address on the application, or <code>null</code> when elsewhere
+	 *         or not given.
+	 */
+	private URI onApplication(URI from, String location) {
+		if ((location == null) || location.isBlank()) {
+			return null;
+		}
+		try {
+			URI next = from.resolve(location.strip());
+			URI application = URI.create(this.address);
+			return (java.util.Objects.equals(application.getScheme(), next.getScheme())
+					&& java.util.Objects.equals(application.getHost(), next.getHost())
+					&& (application.getPort() == next.getPort())) ? next : null;
+		} catch (IllegalArgumentException ex) {
+			return null;
+		}
 	}
 
 	/**

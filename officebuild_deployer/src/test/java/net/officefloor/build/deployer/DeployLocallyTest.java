@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.URI;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -126,9 +127,16 @@ public class DeployLocallyTest {
 
 	private static Deployer deployer(Path directory, CloudFormationTemplate application, List<String> progress)
 			throws Exception {
+		return deployer(directory, application, progress, (configuration) -> {
+		});
+	}
+
+	private static Deployer deployer(Path directory, CloudFormationTemplate application, List<String> progress,
+			java.util.function.Consumer<Deployer.Configuration> configure) throws Exception {
 		Path deployment = directory.resolve("deployment");
 		ApplicationAssembly.write(application, List.of("app"), deployment);
-		return new Deployer(new Deployer.Configuration(deployment, APPLICATION, Region.US_EAST_1, new AwsAccess() {
+		Deployer.Configuration configuration = new Deployer.Configuration(deployment, APPLICATION, Region.US_EAST_1,
+				new AwsAccess() {
 
 			@Override
 			public <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C> B configure(B builder,
@@ -145,7 +153,9 @@ public class DeployLocallyTest {
 			public software.amazon.awssdk.auth.credentials.AwsCredentialsProvider getCredentials() {
 				return emulator.getCredentialsProvider();
 			}
-		}).progress(progress::add).timing(Duration.ofMillis(100), Duration.ofMinutes(2)));
+		}).progress(progress::add).timing(Duration.ofMillis(100), Duration.ofMinutes(2));
+		configure.accept(configuration);
+		return new Deployer(configuration);
 	}
 
 	@UsesAwsEmulatorTest
@@ -215,6 +225,40 @@ public class DeployLocallyTest {
 		assertEquals(seed.toString(), seen.get("seed"));
 		assertEquals(table, seen.get("table"));
 		assertTrue(progress.contains("Leaving out EdgeFirst, as it is all hosting"), progress.toString());
+	}
+
+	@UsesAwsEmulatorTest
+	public void servesAsDeployedAtItsAddress(@TempDir Path directory) throws Exception {
+		String live = "http://localhost:18080";
+		List<String> progress = new ArrayList<>();
+		Path code = directory.resolve("app.zip");
+		Files.write(code, new byte[] { 'P', 'K', 3, 4, 1, 2, 3 });
+		Deployer deployer = deployer(directory, application(), progress,
+				(configuration) -> configuration.artifact("app", code).emulatorAddress(live + "/"));
+		try {
+
+			// Deployed for the address it is served at, which is its own
+			Deployer.Result result = deployer.deploy();
+			assertEquals(Optional.of(live), result.getAddress());
+			assertEquals(live, deployer.deployed(false).address());
+
+			// Served as deployed: nothing deployed again, and no seed data
+			seen.clear();
+			Path seed = directory.resolve("seed");
+			Deployer.LocalResult served = deployer.serveDeployed(seed);
+			assertEquals("app.Handler::handleRequest", served.getFunction().getHandler());
+			assertEquals(live, served.getFunction().getEnvironment().get("OFFICECLOUD_ORIGIN"));
+			assertTrue(served.getFunction().getEnvironment().get("TABLE").startsWith(APPLICATION));
+			assertTrue(seen.isEmpty(), "No seed data loaded: " + seen);
+			assertTrue(progress.contains("Serving " + APPLICATION + " as deployed, at " + live), progress.toString());
+		} finally {
+			deployer.destroy();
+		}
+
+		// Never once removed
+		IllegalStateException notDeployed = assertThrows(IllegalStateException.class,
+				() -> deployer.serveDeployed(directory.resolve("seed")));
+		assertEquals(APPLICATION + " is not deployed. Deploy it first", notDeployed.getMessage());
 	}
 
 	@UsesAwsEmulatorTest

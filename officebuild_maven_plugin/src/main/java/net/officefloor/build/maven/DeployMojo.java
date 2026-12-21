@@ -104,6 +104,13 @@ public class DeployMojo extends AbstractMojo {
 	String permissionsBoundary;
 
 	/**
+	 * Address the application is served at on AWS Emulator, by a stand in, as
+	 * AWS Emulator has no hosting. Never given for AWS.
+	 */
+	@Parameter(property = "officebuild.emulatorAddress")
+	String emulatorAddress;
+
+	/**
 	 * Port of AWS Emulator to use in place of AWS, started if not running, such
 	 * as to try going live end to end. AWS when not given.
 	 */
@@ -166,6 +173,7 @@ public class DeployMojo extends AbstractMojo {
 		configuration.progress(getLog()::info);
 		configuration.deployRole(this.deployRole);
 		configuration.permissionsBoundary(this.permissionsBoundary);
+		configuration.emulatorAddress(this.emulatorAddress);
 
 		// Deploy, finding the work after deployment in the modules the application uses
 		Deployer.Result result;

@@ -55,7 +55,12 @@ public class DeployerTest {
 
 	private static final String APPLICATION = "deployer-test";
 
-	private static final String SECRETS_PATH = "/officecloud-deployer-test/";
+	private static final String SECRETS_PATH = "/officecloud-deployer-test/deployer-test/";
+
+	/**
+	 * Where another application of the account keeps its secrets.
+	 */
+	private static final String OTHER_SECRETS_PATH = "/officecloud-deployer-test/another/";
 
 	private static final String ADDRESS = "https://check.example.test";
 
@@ -96,6 +101,13 @@ public class DeployerTest {
 			return ((deployed != null) || "before".equals(settings.get("Mode"))) ? List.of()
 					: List.of(new AfterDeploymentAsk("test.password", "Test password", true, null,
 							(answer) -> (answer.length() < 12) ? "Use at least 12 characters" : null));
+		}
+
+		@Override
+		public Boolean isAdministratorNeeded(Map<String, Object> settings, AfterDeploymentContext deployed) {
+			// The users kept by the work after, with none of the others
+			return (settings.get("Mode") != null) ? null
+					: !(seen.containsKey("administrator") || seen.containsKey("signedIn"));
 		}
 
 		@Override
@@ -183,7 +195,7 @@ public class DeployerTest {
 		main.output("RoleName", CloudFormationTemplate.ref("Role"));
 
 		// Secrets, and work after deployment
-		main.secretsPath(SECRETS_PATH);
+		main.secretsPath("/officecloud-deployer-test/" + CloudFormationTemplate.APPLICATION_TOKEN + "/");
 		main.requireSecret("generated", CloudFormationTemplate.SecretSource.GENERATED_KEY, "Key");
 		main.requireSecret("provided", CloudFormationTemplate.SecretSource.PROVIDED, "Given by the person");
 		main.requireSecret("after", CloudFormationTemplate.SecretSource.AFTER_DEPLOYMENT, "Written after");
@@ -342,6 +354,10 @@ public class DeployerTest {
 					new Deployer.AdministratorWay("google", "Google", ADDRESS + "/auth/login/google", List.of())),
 					ways);
 
+			// Needed, as it signs people in and has no administrator, only read when asked
+			assertEquals(Boolean.TRUE, deployer.deployed(true).isAdministratorNeeded());
+			assertEquals(null, deployer.deployed(false).isAdministratorNeeded());
+
 			// Made from what was typed, checked first
 			IllegalArgumentException poor = assertThrows(IllegalArgumentException.class, () -> deployer
 					.addAdministrator("password", Map.of("test.username", "has space", "test.secret", "x"), Map.of()));
@@ -353,6 +369,7 @@ public class DeployerTest {
 			assertEquals(Deployer.AdministratorMade.added, deployer.addAdministrator("password",
 					Map.of("test.username", "keeper", "test.secret", "typed-secret"), Map.of()));
 			assertEquals("keeper", seen.get("administrator"));
+			assertEquals(Boolean.FALSE, deployer.deployed(true).isAdministratorNeeded(), "No longer needed");
 			assertFalse(String.join("\n", progress).contains("typed-secret"), "Never logged");
 
 			// Made from who signed in, found by their session
@@ -378,9 +395,30 @@ public class DeployerTest {
 						() -> s3.headObject((request) -> request.bucket(bucket).key(".officecloud/component.json")));
 			}
 
+			// A secret of a plug in since removed, and another application's
+			try (SsmClient ssm = emulator.client(SsmClient.builder())) {
+				for (String name : List.of(SECRETS_PATH + "removed.secret", OTHER_SECRETS_PATH + "removed.secret")) {
+					ssm.putParameter((request) -> request.name(name)
+							.type(software.amazon.awssdk.services.ssm.model.ParameterType.SECURE_STRING).value("old")
+							.overwrite(true));
+				}
+			}
+
 			// Again, unchanged
 			progress.clear();
 			deployer.deploy();
+
+			// Only its own secret no longer used is removed
+			assertTrue(progress.contains("Removed secret removed.secret, no longer used"), progress.toString());
+			try (SsmClient ssm = emulator.client(SsmClient.builder())) {
+				assertThrows(ParameterNotFoundException.class,
+						() -> ssm.getParameter((request) -> request.name(SECRETS_PATH + "removed.secret")));
+				assertEquals("old", ssm.getParameter((request) -> request.name(OTHER_SECRETS_PATH + "removed.secret")
+						.withDecryption(true)).parameter().value(), "Another application's kept");
+				for (String name : new String[] { "generated", "provided", "after" }) {
+					ssm.getParameter((request) -> request.name(SECRETS_PATH + name)); // still used, so kept
+				}
+			}
 			assertTrue(progress.contains("deployer-test is unchanged"), progress.toString());
 			assertTrue(progress.contains("Code of app already uploaded"), progress.toString());
 			assertEquals("none", seen.get("answer"), "Already deployed, so not asked");
@@ -411,6 +449,11 @@ public class DeployerTest {
 				assertThrows(ParameterNotFoundException.class,
 						() -> ssm.getParameter((request) -> request.name(SECRETS_PATH + name)), name);
 			}
+
+			// Another application's left
+			assertEquals("old", ssm.getParameter((request) -> request.name(OTHER_SECRETS_PATH + "removed.secret")
+					.withDecryption(true)).parameter().value(), "Another application's kept");
+			ssm.deleteParameter((request) -> request.name(OTHER_SECRETS_PATH + "removed.secret"));
 		}
 	}
 

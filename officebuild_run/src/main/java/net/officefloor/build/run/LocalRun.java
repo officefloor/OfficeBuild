@@ -192,6 +192,8 @@ public class LocalRun implements AutoCloseable {
 
 		int debugPort = 0;
 
+		String served = null;
+
 		Consumer<String> progress = (message) -> {
 		};
 
@@ -234,6 +236,21 @@ public class LocalRun implements AutoCloseable {
 		 * @param seed Folder of the seed data.
 		 * @return <code>this</code>.
 		 */
+		/**
+		 * Serves the application as already deployed to AWS Emulator, in place
+		 * of deploying it, as its hosting would on AWS, since AWS Emulator has
+		 * none. Nothing deployed is changed, and AWS Emulator is never started
+		 * afresh, as that would lose what is deployed.
+		 *
+		 * @param address Address the application was deployed for, which reaches
+		 *                it, such as through a proxy.
+		 * @return <code>this</code>.
+		 */
+		public Configuration served(String address) {
+			this.served = address;
+			return this;
+		}
+
 		public Configuration seed(Path seed) {
 			this.seed = seed;
 			return this;
@@ -458,9 +475,10 @@ public class LocalRun implements AutoCloseable {
 		} catch (Exception ex) {
 			throw new RunFailure(Status.APPLICATION_NOT_STARTED, "No free port: " + ex.getMessage(), ex);
 		}
-		// The database standing in for DSQL, kept running, emptied for each run
+		// The database standing in for DSQL, kept running, emptied for each run.
+		// Served as deployed, it uses the database it was deployed with.
 		try {
-			if (Deployer.isUsing(config.deployment, DsqlDeployment.CLUSTER_TYPE)) {
+			if ((config.served == null) && Deployer.isUsing(config.deployment, DsqlDeployment.CLUSTER_TYPE)) {
 				int databasePort = (config.databasePort > 0) ? config.databasePort
 						: config.emulatorPort - DATABASE_PORT_OFFSET;
 				this.database = LocalDatabase.ensureRunning(config.databaseMode, databasePort, DATABASE_TIMEOUT,
@@ -478,6 +496,9 @@ public class LocalRun implements AutoCloseable {
 			} catch (Deployer.SeedNotLoadedException ex) {
 				throw ex;
 			} catch (Exception ex) {
+				if (config.served != null) {
+					throw ex; // never afresh, as that loses what is deployed
+				}
 				MigrationException migration = migrationCause(ex);
 				if (migration != null) {
 					throw new RunFailure(Status.MIGRATION_NOT_APPLIED, migration.getReason().getStatus(),
@@ -623,7 +644,11 @@ public class LocalRun implements AutoCloseable {
 		Configuration config = this.configuration;
 		Deployer deployer = new Deployer(new Deployer.Configuration(config.deployment, config.application,
 				this.emulator.getRegion(), access(this.emulator)).progress(config.progress)
-				.timing(java.time.Duration.ofMillis(200), java.time.Duration.ofMinutes(5)));
+				.timing(java.time.Duration.ofMillis(200), java.time.Duration.ofMinutes(5))
+				.emulatorAddress(config.served));
+		if (config.served != null) {
+			return deployer.serveDeployed(config.seed);
+		}
 		deployer.destroy();
 
 		// The migrations and seed data go to the database standing in for DSQL

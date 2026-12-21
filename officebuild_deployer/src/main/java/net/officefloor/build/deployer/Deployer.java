@@ -125,6 +125,12 @@ public class Deployer {
 		private String permissionsBoundary = null;
 
 		/**
+		 * Address the application is served at on AWS Emulator, or
+		 * <code>null</code> when it is not served.
+		 */
+		private String emulatorAddress = null;
+
+		/**
 		 * Address of CodePipeline, or <code>null</code> for AWS's.
 		 */
 		private URI pipelineEndpoint = null;
@@ -215,6 +221,24 @@ public class Deployer {
 		 */
 		public Configuration deployRole(String deployRole) {
 			this.deployRole = ((deployRole == null) || deployRole.isBlank()) ? null : deployRole;
+			return this;
+		}
+
+		/**
+		 * Gives the address the application is served at on AWS Emulator, as
+		 * a stand in serves it once deployed there, since AWS Emulator has no
+		 * hosting. The application is deployed for that address, and it is the
+		 * application's address. Never used on AWS.
+		 *
+		 * @param emulatorAddress Address, such as
+		 *                        <code>https://localhost:18443</code>, or
+		 *                        <code>null</code> when not served.
+		 * @return <code>this</code>.
+		 */
+		public Configuration emulatorAddress(String emulatorAddress) {
+			this.emulatorAddress = ((emulatorAddress == null) || emulatorAddress.isBlank()) ? null
+					: (emulatorAddress.endsWith("/") ? emulatorAddress.substring(0, emulatorAddress.length() - 1)
+							: emulatorAddress);
 			return this;
 		}
 
@@ -804,7 +828,7 @@ public class Deployer {
 		if (this.isEmulator()) {
 			this.configuration.progress.accept("Deploying to AWS Emulator, without the hosting it does not have");
 		}
-		Manifest manifest = Manifest.read(this.configuration.deployment);
+		Manifest manifest = Manifest.read(this.configuration.deployment, this.configuration.application);
 		this.checkArtifacts(manifest);
 		this.checkProvidedSecrets(manifest);
 		AfterDeploymentContext deployed = this.deployedContext(manifest);
@@ -894,6 +918,9 @@ public class Deployer {
 						&& existingOutputs.containsKey(FrontDoor.ADDRESS_OUTPUT)) {
 					given.put(parameter, existingOutputs.get(FrontDoor.ADDRESS_OUTPUT));
 				} else if (isEmulator && FrontDoor.ORIGIN_PARAMETER.equals(parameter)
+						&& (this.configuration.emulatorAddress != null)) {
+					given.put(parameter, this.configuration.emulatorAddress); // as the stand in serves it
+				} else if (isEmulator && FrontDoor.ORIGIN_PARAMETER.equals(parameter)
 						&& !stack.parameterDefaults.containsKey(parameter)) {
 					given.put(parameter, EMULATOR_ORIGIN);
 				} else if (!stack.parameterDefaults.containsKey(parameter)) {
@@ -916,6 +943,11 @@ public class Deployer {
 			outputs.put(stack.key, stackOutputs);
 		}
 
+		// Served by a stand in on AWS Emulator, which has no hosting
+		if ((address == null) && isEmulator && (this.configuration.emulatorAddress != null)) {
+			address = this.configuration.emulatorAddress;
+		}
+
 		// Secrets, then the work CloudFormation cannot do
 		this.writeSecrets(manifest);
 		AfterDeploymentContext context = this.context(manifest, outputs.getOrDefault(CloudFormationTemplate.MAIN_STACK,
@@ -927,6 +959,9 @@ public class Deployer {
 			this.configuration.progress.accept("Running " + work.getId());
 			work.run(context);
 		}
+
+		// Only the secrets the application still declares, as each component removed takes its own
+		this.removeUnusedSecrets(manifest);
 
 		// Files, once their buckets exist
 		for (Upload upload : manifest.uploads) {
@@ -1178,7 +1213,7 @@ public class Deployer {
 		if (!this.isEmulator()) {
 			throw new IllegalStateException("Running locally deploys only to AWS Emulator");
 		}
-		Manifest manifest = Manifest.read(this.configuration.deployment);
+		Manifest manifest = Manifest.read(this.configuration.deployment, this.configuration.application);
 		this.writeLocalSecrets(manifest);
 		this.checkProvidedSecrets(manifest);
 
@@ -1247,23 +1282,91 @@ public class Deployer {
 		}
 
 		// The function, with the environment the stack gives it
-		LocalResult.Function function = null;
-		if (!functions.isEmpty()) {
-			LocalStack.Function found = functions.get(0);
-			Map<String, String> stackOutputs = outputs.getOrDefault(functionStacks.get(found), Map.of());
-			Map<String, String> environment = new LinkedHashMap<>(found.environment);
-			for (Map.Entry<String, String> output : found.environmentOutputs.entrySet()) {
-				String value = stackOutputs.get(output.getKey());
-				if (value == null) {
-					throw new IllegalStateException("No value for " + output.getValue() + " of the function");
-				}
-				environment.put(output.getValue(), value);
-			}
-			String logGroup = (found.logGroupOutput == null) ? null : stackOutputs.get(found.logGroupOutput);
-			function = new LocalResult.Function(found.handler, Map.copyOf(environment), logGroup);
-		}
+		LocalResult.Function function = localFunction(functions, functionStacks, outputs);
 		this.configuration.progress.accept("Deployed " + this.configuration.application + " to run locally");
 		return new LocalResult(function, isFrontEnd, List.copyOf(functionPaths), manifest.sessionLookups,
+				manifest.signIns.stream().map(net.officefloor.cloud.cloudformation.SignIn::getPath).toList(), context,
+				manifest.localStandIns, seed);
+	}
+
+	/**
+	 * The function run locally, given what its stacks gave.
+	 */
+	private static LocalResult.Function localFunction(List<LocalStack.Function> functions,
+			Map<LocalStack.Function, String> functionStacks, Map<String, Map<String, String>> outputs) {
+		if (functions.isEmpty()) {
+			return null;
+		}
+		LocalStack.Function found = functions.get(0);
+		Map<String, String> stackOutputs = outputs.getOrDefault(functionStacks.get(found), Map.of());
+		Map<String, String> environment = new LinkedHashMap<>(found.environment);
+		for (Map.Entry<String, String> output : found.environmentOutputs.entrySet()) {
+			String value = stackOutputs.get(output.getKey());
+			if (value == null) {
+				throw new IllegalStateException("No value for " + output.getValue() + " of the function");
+			}
+			environment.put(output.getValue(), value);
+		}
+		String logGroup = (found.logGroupOutput == null) ? null : stackOutputs.get(found.logGroupOutput);
+		return new LocalResult.Function(found.handler, Map.copyOf(environment), logGroup);
+	}
+
+	/**
+	 * <p>
+	 * Serves the application as already deployed to AWS Emulator, without
+	 * deploying it, as its hosting would on AWS. AWS Emulator has no hosting, so
+	 * a stand in serves it, at the address it was deployed for, given by
+	 * {@link Configuration#emulatorAddress(String)}.
+	 * <p>
+	 * Nothing deployed is changed: no secret is written, no work after
+	 * deployment is run, and no seed data is loaded, as on AWS.
+	 *
+	 * @param seed The application's seed folder, for the stand ins.
+	 * @return {@link LocalResult}.
+	 * @throws Exception If fails, or the application is not deployed.
+	 */
+	public LocalResult serveDeployed(Path seed) throws Exception {
+		if (!this.isEmulator()) {
+			throw new IllegalStateException("Only an application deployed to AWS Emulator is served locally");
+		}
+		if (this.configuration.emulatorAddress == null) {
+			throw new IllegalStateException("No address to serve " + this.configuration.application + " at");
+		}
+		Manifest manifest = Manifest.read(this.configuration.deployment, this.configuration.application);
+		Map<String, Map<String, String>> outputs = new LinkedHashMap<>();
+		List<LocalStack.Function> functions = new ArrayList<>();
+		Map<LocalStack.Function, String> functionStacks = new LinkedHashMap<>();
+		boolean isFrontEnd = false;
+		List<String> functionPaths = new ArrayList<>();
+		for (Manifest.Stack stack : manifest.stacks) {
+			LocalStack local = new LocalStack(stack.key, stack.templateBody, stack.notRunLocally);
+			for (LocalStack.Function function : local.functions) {
+				functions.add(function);
+				functionStacks.put(function, stack.key);
+			}
+			isFrontEnd |= local.isFrontEnd;
+			functionPaths.addAll(local.functionPaths);
+			if (local.templateBody == null) {
+				continue; // all hosting, so never deployed to AWS Emulator
+			}
+			Map<String, String> existing = this.existingOutputs(this.region(stack),
+					stackName(this.configuration.application, stack.key));
+			if (existing.isEmpty() && CloudFormationTemplate.MAIN_STACK.equals(stack.key)) {
+				throw new IllegalStateException(this.configuration.application + " is not deployed. Deploy it first");
+			}
+			outputs.put(stack.key, existing);
+		}
+		if (functions.size() > 1) {
+			throw new IllegalStateException("Only one function is served locally, but the application has "
+					+ functions.size());
+		}
+		AfterDeploymentContext context = this.context(manifest,
+				outputs.getOrDefault(CloudFormationTemplate.MAIN_STACK, Map.of()), this.configuration.emulatorAddress,
+				Map.of());
+		this.configuration.progress
+				.accept("Serving " + this.configuration.application + " as deployed, at " + this.configuration.emulatorAddress);
+		return new LocalResult(localFunction(functions, functionStacks, outputs), isFrontEnd, List.copyOf(functionPaths),
+				manifest.sessionLookups,
 				manifest.signIns.stream().map(net.officefloor.cloud.cloudformation.SignIn::getPath).toList(), context,
 				manifest.localStandIns, seed);
 	}
@@ -1278,7 +1381,7 @@ public class Deployer {
 	 *                   such work.
 	 */
 	public void run(String type, Map<String, Object> further) throws Exception {
-		Manifest manifest = Manifest.read(this.configuration.deployment);
+		Manifest manifest = Manifest.read(this.configuration.deployment, this.configuration.application);
 		AfterDeploymentWork work = manifest.afterDeployments.stream().filter((candidate) -> type.equals(candidate.getType()))
 				.findFirst().orElseThrow(() -> new IllegalStateException(
 						this.configuration.application + " has no work of type " + type));
@@ -1325,7 +1428,7 @@ public class Deployer {
 	 * @throws Exception If fails to read them.
 	 */
 	public List<AdministratorWay> administratorWays() throws Exception {
-		Manifest manifest = Manifest.read(this.configuration.deployment);
+		Manifest manifest = Manifest.read(this.configuration.deployment, this.configuration.application);
 		AfterDeploymentContext deployed = this.deployedContext(manifest);
 		if (deployed == null) {
 			return null;
@@ -1388,7 +1491,7 @@ public class Deployer {
 	 */
 	public AdministratorMade addAdministrator(String id, Map<String, String> answers, Map<String, String> cookies)
 			throws Exception {
-		Manifest manifest = Manifest.read(this.configuration.deployment);
+		Manifest manifest = Manifest.read(this.configuration.deployment, this.configuration.application);
 		net.officefloor.cloud.cloudformation.AdministratorWay way = manifest.administratorWays.stream()
 				.filter((candidate) -> candidate.getId().equals(id)).findFirst().orElse(null);
 		if (way == null) {
@@ -1490,7 +1593,12 @@ public class Deployer {
 	 * Obtains the application's address, as deployed.
 	 */
 	private String address(Manifest manifest) {
-		return this.mainOutputs(manifest).get(FrontDoor.ADDRESS_OUTPUT);
+		String address = this.mainOutputs(manifest).get(FrontDoor.ADDRESS_OUTPUT);
+		if ((address == null) && this.isEmulator() && (this.configuration.emulatorAddress != null)
+				&& !this.mainOutputs(manifest).isEmpty()) {
+			return this.configuration.emulatorAddress; // served by a stand in, as AWS Emulator has no hosting
+		}
+		return address;
 	}
 
 	/**
@@ -1502,8 +1610,13 @@ public class Deployer {
 	 * @param unanswered What the work after deployment would still ask, such
 	 *                   as <code>administrator.password</code>, or
 	 *                   <code>null</code> if not asked for.
+	 * @param isAdministratorNeeded Whether the application has a way of signing
+	 *                   in, by password or through a provider such as Google,
+	 *                   and no administrator yet, or <code>null</code> if not
+	 *                   asked for.
 	 */
-	public static record Deployed(boolean isDeployed, String address, List<String> unanswered) {
+	public static record Deployed(boolean isDeployed, String address, List<String> unanswered,
+			Boolean isAdministratorNeeded) {
 	}
 
 	/**
@@ -1517,10 +1630,10 @@ public class Deployer {
 	 * @throws Exception If fails to read.
 	 */
 	public Deployed deployed(boolean isAsked) throws Exception {
-		Manifest manifest = Manifest.read(this.configuration.deployment);
+		Manifest manifest = Manifest.read(this.configuration.deployment, this.configuration.application);
 		AfterDeploymentContext deployed = this.deployedContext(manifest);
 		if (deployed == null) {
-			return new Deployed(false, null, isAsked ? List.of() : null);
+			return new Deployed(false, null, isAsked ? List.of() : null, isAsked ? false : null);
 		}
 		List<String> unanswered = null;
 		if (isAsked) {
@@ -1533,7 +1646,20 @@ public class Deployer {
 				}
 			}
 		}
-		return new Deployed(true, this.address(manifest), unanswered);
+		Boolean isAdministratorNeeded = null;
+		if (isAsked) {
+			// Needed only while it has a way of signing in, any way, and no administrator
+			isAdministratorNeeded = false;
+			if (!manifest.administratorWays.isEmpty()) {
+				for (AfterDeploymentWork work : manifest.afterDeployments) {
+					if (Boolean.TRUE.equals(work.isAdministratorNeeded(deployed))) {
+						isAdministratorNeeded = true;
+						break;
+					}
+				}
+			}
+		}
+		return new Deployed(true, this.address(manifest), unanswered, isAdministratorNeeded);
 	}
 
 	/**
@@ -1546,7 +1672,7 @@ public class Deployer {
 	 * @throws Exception If fails to read.
 	 */
 	public List<Map<String, Object>> read() throws Exception {
-		Manifest manifest = Manifest.read(this.configuration.deployment);
+		Manifest manifest = Manifest.read(this.configuration.deployment, this.configuration.application);
 		AfterDeploymentContext deployed = this.deployedContext(manifest);
 		if (deployed == null) {
 			return null;
@@ -1627,7 +1753,7 @@ public class Deployer {
 	 * @throws Exception If fails to read.
 	 */
 	public List<ProvidedSecret> providedSecrets() throws Exception {
-		Manifest manifest = Manifest.read(this.configuration.deployment);
+		Manifest manifest = Manifest.read(this.configuration.deployment, this.configuration.application);
 		List<ProvidedSecret> provided = new ArrayList<>();
 		List<Manifest.Secret> secrets = manifest.secrets.stream()
 				.filter((secret) -> secret.source == CloudFormationTemplate.SecretSource.PROVIDED).toList();
@@ -1655,7 +1781,7 @@ public class Deployer {
 	 * @throws Exception                If fails to save.
 	 */
 	public void provideSecrets(Map<String, String> values) throws Exception {
-		Manifest manifest = Manifest.read(this.configuration.deployment);
+		Manifest manifest = Manifest.read(this.configuration.deployment, this.configuration.application);
 		List<String> undeclared = new ArrayList<>();
 		for (String name : values.keySet()) {
 			if (manifest.secrets.stream().noneMatch((secret) -> secret.name.equals(name)
@@ -2268,6 +2394,45 @@ public class Deployer {
 		return key.startsWith("assets/") ? "public, max-age=31536000, immutable" : "no-cache";
 	}
 
+	/**
+	 * Removes each secret under the application's own path it no longer
+	 * declares, such as those of a plug in removed. A secret reused by another
+	 * component is still declared by it, so is kept. Secrets under a path shared
+	 * with other applications are never removed here, as they may be theirs.
+	 * Values are never read.
+	 */
+	private void removeUnusedSecrets(Manifest manifest) {
+		if ((manifest.secretsPath == null) || !manifest.isOwnSecretsPath()) {
+			return;
+		}
+		java.util.Set<String> declared = new java.util.HashSet<>();
+		for (Manifest.Secret secret : manifest.secrets) {
+			declared.add(manifest.parameterName(secret.name));
+		}
+		try (SsmClient ssm = this.client(SsmClient.builder(), this.configuration.region)) {
+			for (String name : this.secretsKept(ssm, manifest)) {
+				if (!declared.contains(name)) {
+					ssm.deleteParameter((request) -> request.name(name));
+					this.configuration.progress
+							.accept("Removed secret " + name.substring(manifest.secretsPath().length()) + ", no longer used");
+				}
+			}
+		}
+	}
+
+	/**
+	 * Lists the names of the secrets kept under the application's own path,
+	 * never their values.
+	 */
+	private List<String> secretsKept(SsmClient ssm, Manifest manifest) {
+		String path = manifest.secretsPath();
+		List<String> names = new ArrayList<>();
+		ssm.getParametersByPathPaginator((request) -> request.path(path.substring(0, path.length() - 1))
+				.recursive(true).withDecryption(false)).forEach(
+				(page) -> page.parameters().forEach((parameter) -> names.add(parameter.name())));
+		return names;
+	}
+
 	/*
 	 * ============================ Destroy =================================
 	 */
@@ -2280,15 +2445,22 @@ public class Deployer {
 	 * @throws Exception If fails to remove.
 	 */
 	public void destroy() throws Exception {
-		Manifest manifest = Manifest.read(this.configuration.deployment);
+		Manifest manifest = Manifest.read(this.configuration.deployment, this.configuration.application);
 		List<Manifest.Stack> stacks = new ArrayList<>(manifest.stacks);
 		Collections.reverse(stacks);
 		for (Manifest.Stack stack : stacks) {
 			this.removeStack(this.region(stack), stackName(this.configuration.application, stack.key));
 		}
 
-		// Only the secrets the application declared
-		if (!manifest.secrets.isEmpty()) {
+		// Every secret under the application's own path, else only those it declared
+		if (manifest.isOwnSecretsPath()) {
+			try (SsmClient ssm = this.client(SsmClient.builder(), this.configuration.region)) {
+				for (String name : this.secretsKept(ssm, manifest)) {
+					ssm.deleteParameter((request) -> request.name(name));
+					this.configuration.progress.accept("Removed secret " + name.substring(manifest.secretsPath().length()));
+				}
+			}
+		} else if (!manifest.secrets.isEmpty()) {
 			try (SsmClient ssm = this.client(SsmClient.builder(), this.configuration.region)) {
 				for (Manifest.Secret secret : manifest.secrets) {
 					try {

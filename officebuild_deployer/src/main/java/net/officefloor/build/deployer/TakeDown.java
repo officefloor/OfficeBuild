@@ -306,7 +306,7 @@ public class TakeDown {
 		// The secrets declared by a deployment from this computer
 		if ((this.deployment != null)
 				&& Files.isRegularFile(this.deployment.resolve(ApplicationAssembly.MANIFEST_FILE))) {
-			Manifest manifest = Manifest.read(this.deployment);
+			Manifest manifest = Manifest.read(this.deployment, this.application);
 			try (SsmClient ssm = this.client(SsmClient.builder(), this.region)) {
 				for (Manifest.Secret secret : manifest.secrets) {
 					String name = manifest.parameterName(secret.name);

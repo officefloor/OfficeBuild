@@ -26,6 +26,13 @@ public abstract class AbstractAwsComponentMojo extends AbstractComponentMojo {
 	public static final String NOT_CONNECTED = "not_connected";
 
 	/**
+	 * Address the application is served at on AWS Emulator, by a stand in, as
+	 * AWS Emulator has no hosting. Never given for AWS.
+	 */
+	@Parameter(property = "officebuild.emulatorAddress")
+	String emulatorAddress;
+
+	/**
 	 * The components: folders, relative to the project, or built jars.
 	 */
 	@Parameter(property = "officebuild.components", required = true)
@@ -95,7 +102,7 @@ public abstract class AbstractAwsComponentMojo extends AbstractComponentMojo {
 			throw this.fail(NOT_CONNECTED, "Not signed in to AWS. Connect to AWS, then try again");
 		}
 		return new Deployer(new Deployer.Configuration(deployment, this.application, Region.of(this.region), access)
-				.progress(getLog()::info));
+				.progress(getLog()::info).emulatorAddress(this.emulatorAddress));
 	}
 
 }
