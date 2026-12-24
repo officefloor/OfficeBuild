@@ -637,7 +637,17 @@ public class Deployer {
 	 * removed before it is made again.
 	 */
 	private static final List<String> FAILED_TO_CREATE = List.of("ROLLBACK_COMPLETE", "ROLLBACK_FAILED",
-			"DELETE_FAILED");
+			"DELETE_FAILED", "REVIEW_IN_PROGRESS");
+
+	/**
+	 * Whether a stack is changing, so is waited for before it is changed again.
+	 * A stack in review is not: its change set was made but never run, such as
+	 * when a run was stopped part way, so it holds nothing and never changes by
+	 * itself.
+	 */
+	private static boolean isChanging(String status) {
+		return status.endsWith("_IN_PROGRESS") && !"REVIEW_IN_PROGRESS".equals(status);
+	}
 
 	/**
 	 * Obtains how the pipeline's latest run went.
@@ -840,7 +850,7 @@ public class Deployer {
 		// fails leaves the live code running. On the first deploy, all is after
 		List<AfterDeploymentWork> beforeStacks = new ArrayList<>();
 		for (AfterDeploymentWork work : manifest.afterDeployments) {
-			if (work.isBeforeStacks(deployed)) {
+			if (Boolean.TRUE.equals(ofDeployed(deployed, work::isBeforeStacks, () -> false))) {
 				beforeStacks.add(work);
 			}
 		}
@@ -869,6 +879,10 @@ public class Deployer {
 				}
 			}
 		}
+
+		// Where the secrets were last kept, as once no component uses secrets the
+		// manifest no longer says, though those left there are to be removed
+		String keptSecretsPath = this.keptSecretsPath();
 
 		// Stacks, in order, each given the outputs of those before
 		Map<String, String> stackNames = new LinkedHashMap<>();
@@ -963,7 +977,7 @@ public class Deployer {
 		}
 
 		// Only the secrets the application still declares, as each component removed takes its own
-		this.removeUnusedSecrets(manifest);
+		this.removeUnusedSecrets(manifest, keptSecretsPath);
 
 		// Files, once their buckets exist
 		for (Upload upload : manifest.uploads) {
@@ -1559,7 +1573,7 @@ public class Deployer {
 			throws Exception {
 		Map<String, String> answers = new HashMap<>();
 		for (AfterDeploymentWork work : works) {
-			for (AfterDeploymentAsk ask : work.getAsks(deployed)) {
+			for (AfterDeploymentAsk ask : ofDeployed(deployed, work::getAsks, () -> work.getAsks(null))) {
 				if (answers.containsKey(ask.getName())) {
 					continue; // asked once only
 				}
@@ -1577,6 +1591,33 @@ public class Deployer {
 			}
 		}
 		return answers;
+	}
+
+	/**
+	 * What a work after deployment says of what is deployed.
+	 */
+	@FunctionalInterface
+	private interface OfDeployed<T> {
+		T of(AfterDeploymentContext deployed) throws Exception;
+	}
+
+	/**
+	 * Asks a work after deployment of what is deployed. A part added since, or
+	 * added again once taken away, finds none of its settings in the stack as
+	 * deployed, so is not yet deployed, as on the first deploy.
+	 *
+	 * @param notDeployed What the work gives when its part is not yet deployed.
+	 */
+	private static <T> T ofDeployed(AfterDeploymentContext deployed, OfDeployed<T> of,
+			java.util.concurrent.Callable<T> notDeployed) throws Exception {
+		try {
+			return of.of(deployed);
+		} catch (IllegalStateException ex) {
+			if ((deployed == null) || (ex.getMessage() == null) || !ex.getMessage().startsWith(NO_SETTING)) {
+				throw ex;
+			}
+			return notDeployed.call();
+		}
 	}
 
 	/**
@@ -1641,7 +1682,7 @@ public class Deployer {
 		if (isAsked) {
 			unanswered = new ArrayList<>();
 			for (AfterDeploymentWork work : manifest.afterDeployments) {
-				for (AfterDeploymentAsk ask : work.getAsks(deployed)) {
+				for (AfterDeploymentAsk ask : ofDeployed(deployed, work::getAsks, () -> work.getAsks(null))) {
 					if ((ask.getDefaultAnswer() == null) && !unanswered.contains(ask.getName())) {
 						unanswered.add(ask.getName());
 					}
@@ -1654,7 +1695,7 @@ public class Deployer {
 			isAdministratorNeeded = false;
 			if (!manifest.administratorWays.isEmpty()) {
 				for (AfterDeploymentWork work : manifest.afterDeployments) {
-					if (Boolean.TRUE.equals(work.isAdministratorNeeded(deployed))) {
+					if (Boolean.TRUE.equals(ofDeployed(deployed, work::isAdministratorNeeded, () -> null))) {
 						isAdministratorNeeded = true;
 						break;
 					}
@@ -2263,9 +2304,10 @@ public class Deployer {
 			Map<String, String> parameters, String codeBucket, String role) throws Exception {
 		try (CloudFormationClient cloudFormation = this.client(CloudFormationClient.builder(), region)) {
 
-			// A stack that failed to be created cannot be updated, so starts again
+			// A stack that failed to be created, or whose change set was never run,
+			// cannot be updated, so starts again
 			software.amazon.awssdk.services.cloudformation.model.Stack existing = describe(cloudFormation, name);
-			if ((existing != null) && existing.stackStatusAsString().endsWith("_IN_PROGRESS")) {
+			if ((existing != null) && isChanging(existing.stackStatusAsString())) {
 				this.configuration.progress.accept("Waiting for " + name + " to finish changing");
 				existing = this.awaitStack(cloudFormation, name, false);
 			}
@@ -2655,35 +2697,58 @@ public class Deployer {
 	/**
 	 * Removes each secret under the application's own path it no longer
 	 * declares, such as those of a plug in removed. A secret reused by another
-	 * component is still declared by it, so is kept. Secrets under a path shared
-	 * with other applications are never removed here, as they may be theirs.
-	 * Values are never read.
+	 * component is still declared by it, so is kept. Once no component uses
+	 * secrets, all under the path last deployed are removed. Secrets under a
+	 * path shared with other applications are never removed here, as they may be
+	 * theirs. Values are never read.
+	 *
+	 * @param keptSecretsPath The application's own path as last deployed, or
+	 *                        <code>null</code>.
 	 */
-	private void removeUnusedSecrets(Manifest manifest) {
-		if ((manifest.secretsPath == null) || !manifest.isOwnSecretsPath()) {
+	private void removeUnusedSecrets(Manifest manifest, String keptSecretsPath) {
+		String path;
+		java.util.Set<String> declared = new java.util.HashSet<>();
+		if (manifest.secretsPath == null) {
+			path = keptSecretsPath; // nothing declared, as no component uses secrets
+		} else if (manifest.isOwnSecretsPath()) {
+			path = manifest.secretsPath();
+			for (Manifest.Secret secret : manifest.secrets) {
+				declared.add(manifest.parameterName(secret.name));
+			}
+		} else {
+			path = null;
+		}
+		if (path == null) {
 			return;
 		}
-		java.util.Set<String> declared = new java.util.HashSet<>();
-		for (Manifest.Secret secret : manifest.secrets) {
-			declared.add(manifest.parameterName(secret.name));
-		}
 		try (SsmClient ssm = this.client(SsmClient.builder(), this.configuration.region)) {
-			for (String name : this.secretsKept(ssm, manifest)) {
+			for (String name : this.secretsKept(ssm, path)) {
 				if (!declared.contains(name)) {
 					ssm.deleteParameter((request) -> request.name(name));
-					this.configuration.progress
-							.accept("Removed secret " + name.substring(manifest.secretsPath().length()) + ", no longer used");
+					this.configuration.progress.accept("Removed secret " + name.substring(path.length()) + ", no longer used");
 				}
 			}
 		}
 	}
 
 	/**
+	 * Obtains the application's own secrets path, as its main stack was last
+	 * given it.
+	 *
+	 * @return Path, ending with <code>/</code>, or <code>null</code> if none.
+	 */
+	private String keptSecretsPath() {
+		String path = this.existingOutputs(this.configuration.region,
+				stackName(this.configuration.application, CloudFormationTemplate.MAIN_STACK))
+				.get(CloudFormationTemplate.settingOutput(CloudFormationTemplate.SECRETS_PATH_SETTING));
+		return ((path == null) || path.isBlank()) ? null : (path.endsWith("/") ? path : path + "/");
+	}
+
+	/**
 	 * Lists the names of the secrets kept under the application's own path,
 	 * never their values.
 	 */
-	private List<String> secretsKept(SsmClient ssm, Manifest manifest) {
-		String path = manifest.secretsPath();
+	private List<String> secretsKept(SsmClient ssm, String path) {
 		List<String> names = new ArrayList<>();
 		ssm.getParametersByPathPaginator((request) -> request.path(path.substring(0, path.length() - 1))
 				.recursive(true).withDecryption(false)).forEach(
@@ -2704,6 +2769,7 @@ public class Deployer {
 	 */
 	public void destroy() throws Exception {
 		Manifest manifest = Manifest.read(this.configuration.deployment, this.configuration.application);
+		String keptSecretsPath = (manifest.secretsPath == null) ? this.keptSecretsPath() : null;
 		List<Manifest.Stack> stacks = new ArrayList<>(manifest.stacks);
 		Collections.reverse(stacks);
 		for (Manifest.Stack stack : stacks) {
@@ -2711,11 +2777,12 @@ public class Deployer {
 		}
 
 		// Every secret under the application's own path, else only those it declared
-		if (manifest.isOwnSecretsPath()) {
+		String ownPath = manifest.isOwnSecretsPath() ? manifest.secretsPath() : keptSecretsPath;
+		if (ownPath != null) {
 			try (SsmClient ssm = this.client(SsmClient.builder(), this.configuration.region)) {
-				for (String name : this.secretsKept(ssm, manifest)) {
+				for (String name : this.secretsKept(ssm, ownPath)) {
 					ssm.deleteParameter((request) -> request.name(name));
-					this.configuration.progress.accept("Removed secret " + name.substring(manifest.secretsPath().length()));
+					this.configuration.progress.accept("Removed secret " + name.substring(ownPath.length()));
 				}
 			}
 		} else if (!manifest.secrets.isEmpty()) {
@@ -2741,7 +2808,7 @@ public class Deployer {
 			if (stack == null) {
 				return;
 			}
-			if (stack.stackStatusAsString().endsWith("_IN_PROGRESS")) {
+			if (isChanging(stack.stackStatusAsString())) {
 				this.awaitStack(cloudFormation, name, false);
 			}
 

@@ -60,6 +60,8 @@ public class DeployerTest {
 	/**
 	 * Where another application of the account keeps its secrets.
 	 */
+	private static final String POOL_SETTING = "officecloud.test.pool";
+
 	private static final String OTHER_SECRETS_PATH = "/officecloud-deployer-test/another/";
 
 	private static final String ADDRESS = "https://check.example.test";
@@ -98,6 +100,14 @@ public class DeployerTest {
 			if ("signed-in".equals(settings.get("Mode"))) {
 				return List.of();
 			}
+			if ("pool".equals(settings.get("Mode"))) {
+				// As the user pool's, asking only while it is not deployed
+				if (deployed != null) {
+					deployed.getSetting(POOL_SETTING);
+					return List.of();
+				}
+				return List.of(new AfterDeploymentAsk("test.pool", "First user", false, "first", null));
+			}
 			return ((deployed != null) || "before".equals(settings.get("Mode"))) ? List.of()
 					: List.of(new AfterDeploymentAsk("test.password", "Test password", true, null,
 							(answer) -> (answer.length() < 12) ? "Use at least 12 characters" : null));
@@ -112,6 +122,9 @@ public class DeployerTest {
 
 		@Override
 		public boolean isBeforeStacks(Map<String, Object> settings, AfterDeploymentContext deployed) {
+			if ("pool".equals(settings.get("Mode")) && (deployed != null)) {
+				deployed.getSetting(POOL_SETTING); // as reading what is deployed
+			}
 			return "before".equals(settings.get("Mode"));
 		}
 
@@ -127,6 +140,10 @@ public class DeployerTest {
 			}
 			if ("fields".equals(settings.get("Mode"))) {
 				seen.put("administrator", context.getAnswer("test.username").orElse("none"));
+				return;
+			}
+			if ("pool".equals(settings.get("Mode"))) {
+				seen.put("pool", context.getAnswer("test.pool").orElse("none"));
 				return;
 			}
 			if ("signed-in".equals(settings.get("Mode"))) {
@@ -515,6 +532,108 @@ public class DeployerTest {
 		try (S3Client s3 = emulator.client(S3Client.builder())) {
 			assertFalse(s3.listBuckets().buckets().stream().anyMatch((bucket) -> bucket.name().equals(kept)),
 					"Deleted with the application");
+		}
+	}
+
+	/**
+	 * Writes a small deployment, using secrets as the secrets module does when
+	 * <code>isSecrets</code>, else with no component using them.
+	 */
+	private static Deployer secretsDeployer(Path directory, boolean isSecrets, List<String> progress) throws Exception {
+		CloudFormationTemplate main = new CloudFormationTemplate();
+		main.addResource("Topic", "AWS::SNS::Topic", Map.of());
+		if (isSecrets) {
+			String path = "/officecloud-deployer-test/" + CloudFormationTemplate.APPLICATION_TOKEN + "/";
+			main.secretsPath(path);
+			main.setting(CloudFormationTemplate.SECRETS_PATH_SETTING,
+					CloudFormationTemplate.sub(CloudFormationTemplate.secretsPath(path, "${AWS::StackName}")));
+			main.requireSecret("generated", CloudFormationTemplate.SecretSource.GENERATED_KEY, "Key");
+		}
+		Path written = Files.createDirectories(directory.resolve(isSecrets ? "secrets" : "none")).resolve("deployment");
+		ApplicationAssembly.write(main, List.of(), written);
+		return new Deployer(new Deployer.Configuration(written, APPLICATION, Region.US_EAST_1, emulatorAccess())
+				.progress(progress::add).timing(Duration.ofMillis(100), Duration.ofMinutes(2)));
+	}
+
+	@UsesAwsEmulatorTest
+	public void removesTheSecretsOnceNoneAreUsed(@TempDir Path directory) throws Exception {
+		List<String> progress = new ArrayList<>();
+		Deployer using = secretsDeployer(directory, true, progress);
+		Deployer none = secretsDeployer(directory, false, progress);
+		try (SsmClient ssm = emulator.client(SsmClient.builder())) {
+			try {
+				using.deploy();
+				ssm.getParameter((request) -> request.name(SECRETS_PATH + "generated")); // made
+				ssm.putParameter((request) -> request.name(OTHER_SECRETS_PATH + "removed.secret")
+						.type(software.amazon.awssdk.services.ssm.model.ParameterType.SECURE_STRING).value("old")
+						.overwrite(true));
+
+				// Signing in taken away takes the secrets module with it, so the
+				// manifest no longer names the path, though its secrets go
+				progress.clear();
+				none.deploy();
+				assertTrue(progress.contains("Removed secret generated, no longer used"), progress.toString());
+				assertThrows(ParameterNotFoundException.class,
+						() -> ssm.getParameter((request) -> request.name(SECRETS_PATH + "generated")));
+				assertEquals("old", ssm.getParameter((request) -> request.name(OTHER_SECRETS_PATH + "removed.secret")
+						.withDecryption(true)).parameter().value(), "Another application's kept");
+
+				// Nothing more to remove the next time
+				progress.clear();
+				none.deploy();
+				assertFalse(progress.stream().anyMatch((line) -> line.startsWith("Removed secret")), progress.toString());
+
+				// Removing the application, as last deployed with secrets, takes them
+				using.deploy();
+				ssm.getParameter((request) -> request.name(SECRETS_PATH + "generated"));
+				none.destroy();
+				assertThrows(ParameterNotFoundException.class,
+						() -> ssm.getParameter((request) -> request.name(SECRETS_PATH + "generated")));
+			} finally {
+				none.destroy();
+				ssm.deleteParameter((request) -> request.name(OTHER_SECRETS_PATH + "removed.secret"));
+			}
+		}
+	}
+
+	/**
+	 * Writes a small deployment, with a part reading what is deployed, as the
+	 * user pool's does, when <code>isPart</code>.
+	 */
+	private static Deployer partDeployer(Path directory, boolean isPart, List<String> progress) throws Exception {
+		CloudFormationTemplate main = new CloudFormationTemplate();
+		main.addResource("Topic", "AWS::SNS::Topic", Map.of());
+		if (isPart) {
+			main.addResource("Pool", "AWS::SNS::Topic", Map.of());
+			main.setting(POOL_SETTING, CloudFormationTemplate.ref("Pool"));
+			main.afterDeployment("test:pool", "deployer-test", Map.of("Mode", "pool"));
+		}
+		Path written = Files.createDirectories(directory.resolve(isPart ? "part" : "none")).resolve("deployment");
+		ApplicationAssembly.write(main, List.of(), written);
+		return new Deployer(new Deployer.Configuration(written, APPLICATION, Region.US_EAST_1, emulatorAccess())
+				.progress(progress::add).timing(Duration.ofMillis(100), Duration.ofMinutes(2)));
+	}
+
+	@UsesAwsEmulatorTest
+	public void deploysAPartAddedAgain(@TempDir Path directory) throws Exception {
+		List<String> progress = new ArrayList<>();
+		Deployer with = partDeployer(directory, true, progress);
+		Deployer without = partDeployer(directory, false, progress);
+		try {
+			with.deploy();
+			assertEquals("first", seen.get("pool"), "Asked on the first deploy");
+			seen.remove("pool");
+			with.deploy();
+			assertEquals("none", seen.get("pool"), "Not asked once deployed");
+
+			// Taken away, then added again, finding none of its settings in what
+			// is deployed, so asked as on its first deploy
+			without.deploy();
+			seen.remove("pool");
+			with.deploy();
+			assertEquals("first", seen.get("pool"), "Asked again");
+		} finally {
+			with.destroy();
 		}
 	}
 

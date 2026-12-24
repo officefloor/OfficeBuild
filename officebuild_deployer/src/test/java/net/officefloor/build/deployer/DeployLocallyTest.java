@@ -33,6 +33,7 @@ import software.amazon.awssdk.awscore.client.builder.AwsClientBuilder;
 import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.ChangeSetType;
 
 /**
  * Tests the {@link Deployer} deploying to AWS Emulator to run the application
@@ -287,6 +288,44 @@ public class DeployLocallyTest {
 		IllegalStateException notDeployed = assertThrows(IllegalStateException.class,
 				() -> deployer.serveDeployed(directory.resolve("seed")));
 		assertEquals(APPLICATION + " is not deployed. Deploy it first", notDeployed.getMessage());
+	}
+
+	@UsesAwsEmulatorTest
+	public void carriesOnFromAChangeSetNeverRun(@TempDir Path directory) throws Exception {
+		List<String> progress = new ArrayList<>();
+		Deployer deployer = deployer(directory, application(), progress);
+		deployer.destroy();
+
+		// A run stopped once its change set was made, before running it, leaves
+		// the stack in review, which never changes by itself
+		leftInReview();
+
+		// Removed at once, never waited for
+		long started = System.currentTimeMillis();
+		deployer.destroy();
+		assertTrue(System.currentTimeMillis() - started < 60_000, "Not waited for");
+
+		// Nor waited for when deployed over
+		leftInReview();
+		started = System.currentTimeMillis();
+		Deployer.LocalResult result = deployer.deployLocally(ORIGIN, directory.resolve("seed"));
+		assertTrue(System.currentTimeMillis() - started < 60_000, "Not waited for");
+		assertTrue(result.getFunction().getEnvironment().get("TABLE").startsWith(APPLICATION));
+		assertTrue(progress.contains("Removing " + APPLICATION + ", which failed to be created"), progress.toString());
+	}
+
+	/**
+	 * Makes the application's change set without running it, as a run stopped
+	 * part way leaves it.
+	 */
+	private static void leftInReview() {
+		try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
+			cloudFormation.createChangeSet((request) -> request.stackName(APPLICATION).changeSetName("stopped")
+					.changeSetType(ChangeSetType.CREATE)
+					.templateBody("{\"Resources\":{\"Topic\":{\"Type\":\"AWS::SNS::Topic\"}}}"));
+			assertEquals("REVIEW_IN_PROGRESS", cloudFormation.describeStacks((request) -> request.stackName(APPLICATION))
+					.stacks().get(0).stackStatusAsString());
+		}
 	}
 
 	@UsesAwsEmulatorTest
