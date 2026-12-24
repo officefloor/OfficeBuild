@@ -450,6 +450,51 @@ public class Deployer {
 	}
 
 	/**
+	 * Pushes a branch to the application's CodeCommit repository only if its
+	 * branch there is still as last seen, as for the release branch, the lock.
+	 *
+	 * @param folder   Folder of the Git repository.
+	 * @param branch   Branch to push.
+	 * @param expected Commit the repository's branch must be at, or
+	 *                 {@link CodePush#NOT_THERE}.
+	 * @return {@link CodePush.Result}, {@link CodePush.Status#GONE} if there is
+	 *         no repository.
+	 * @throws Exception If fails to run Git.
+	 */
+	public CodePush.Result pushLeased(Path folder, String branch, String expected) throws Exception {
+		URI repository = this.repository();
+		if (repository == null) {
+			return new CodePush.Result(CodePush.Status.GONE, "");
+		}
+		this.configuration.progress.accept("Pushing " + branch + " of " + this.configuration.application);
+		return CodePush.pushLeased(folder, branch, expected, repository, this.configuration.region,
+				this.configuration.access.getCredentials().resolveCredentials(),
+				this.configuration.access.getCertificate().orElse(null));
+	}
+
+	/**
+	 * Deletes a branch from the application's CodeCommit repository only if it
+	 * is still as last seen, as for the release branch once released.
+	 *
+	 * @param folder   Folder of a Git repository, to run Git in.
+	 * @param branch   Branch to delete.
+	 * @param expected Commit the repository's branch must be at.
+	 * @return {@link CodePush.Result}, {@link CodePush.Status#GONE} if there is
+	 *         no repository.
+	 * @throws Exception If fails to run Git.
+	 */
+	public CodePush.Result deleteBranchLeased(Path folder, String branch, String expected) throws Exception {
+		URI repository = this.repository();
+		if (repository == null) {
+			return new CodePush.Result(CodePush.Status.GONE, "");
+		}
+		this.configuration.progress.accept("Deleting " + branch + " of " + this.configuration.application);
+		return CodePush.deleteLeased(folder, branch, expected, repository, this.configuration.region,
+				this.configuration.access.getCredentials().resolveCredentials(),
+				this.configuration.access.getCertificate().orElse(null));
+	}
+
+	/**
 	 * Deletes a branch from the application's CodeCommit repository, such as
 	 * the release branch once released. One not there is deleted already.
 	 *

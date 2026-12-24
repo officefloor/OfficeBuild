@@ -26,7 +26,11 @@ import tools.jackson.databind.ObjectMapper;
  * <code>officebuild.delete</code>, the branch is deleted from the repository in
  * place of pushed, such as the release branch once released. Given
  * <code>officebuild.force</code>, the branch replaces the repository's, as for
- * a prototype's branch, which going back rewrites. The push is
+ * a prototype's branch, which going back rewrites. Given
+ * <code>officebuild.lease</code>, a commit, or <code>none</code> for a branch
+ * that must not be there, the push or delete is made only if the repository's
+ * branch is still as that, else is <code>rejected</code>, as for the release
+ * branch, the lock. The push is
  * signed from Java, so no AWS command line is needed.
  * <p>
  * The answer is written as one line, <code>OFFICEBUILD_PUSH</code> followed by
@@ -93,6 +97,19 @@ public class PushMojo extends AbstractMojo {
 	boolean force;
 
 	/**
+	 * Commit the repository's branch must be at for the push or delete to be
+	 * made, or {@link #LEASE_NONE} for a branch that must not be there. Not
+	 * given, a push only adds to the branch, unless {@link #force}d.
+	 */
+	@Parameter(property = "officebuild.lease")
+	String lease;
+
+	/**
+	 * {@link #lease} for a branch that must not be there.
+	 */
+	public static final String LEASE_NONE = "none";
+
+	/**
 	 * Directory of the project, within its Git repository.
 	 */
 	@Parameter(defaultValue = "${project.basedir}", readonly = true)
@@ -128,8 +145,14 @@ public class PushMojo extends AbstractMojo {
 		CodePush.Result result;
 		try {
 			Path folder = Path.of(this.baseDirectory.getPath());
-			result = this.delete ? deployer.deleteBranch(folder, this.branch)
-					: deployer.push(folder, this.branch, this.force);
+			if (this.lease != null) {
+				String expected = LEASE_NONE.equals(this.lease) ? CodePush.NOT_THERE : this.lease;
+				result = this.delete ? deployer.deleteBranchLeased(folder, this.branch, expected)
+						: deployer.pushLeased(folder, this.branch, expected);
+			} else {
+				result = this.delete ? deployer.deleteBranch(folder, this.branch)
+						: deployer.push(folder, this.branch, this.force);
+			}
 		} catch (Exception ex) {
 			this.fail("failed", "Failed to push " + this.branch + ": " + ex.getMessage());
 			return;
@@ -140,8 +163,11 @@ public class PushMojo extends AbstractMojo {
 			answer.put("status", (result.status() == CodePush.Status.PUSHED) ? "pushed" : "deleted");
 			getLog().info(ANSWER_LINE + mapper.writeValueAsString(answer));
 		}
-		case REJECTED -> this.fail("rejected", "The repository has changes " + this.branch
-				+ " has not, so it was not pushed: " + result.output().strip());
+		case REJECTED -> this.fail("rejected", ((this.lease != null)
+				? "The repository's " + this.branch + " is not as expected, so it was not "
+						+ (this.delete ? "deleted" : "pushed")
+				: "The repository has changes " + this.branch + " has not, so it was not pushed") + ": "
+				+ result.output().strip());
 		case GONE -> this.fail("gone",
 				"There is no repository named " + this.application + " in CodeCommit. Set it up to make it");
 		default -> this.fail("failed", "Failed to push " + this.branch + ": " + result.output().strip());

@@ -53,7 +53,8 @@ public class CodePush {
 		PUSHED,
 
 		/**
-		 * Refused, as the repository has changes not in the branch.
+		 * Refused, as the repository has changes not in the branch, or its branch
+		 * is not as expected.
 		 */
 		REJECTED,
 
@@ -205,16 +206,102 @@ public class CodePush {
 			AwsCredentials credentials, Path certificate) throws IOException {
 		Ran ran = git(folder, repository, region, credentials, certificate, "push", "--porcelain",
 				repository.toString(), (isForced ? "+" : "") + "refs/heads/" + branch + ":refs/heads/" + branch);
-		if (ran.exit() == 0) {
-			return new Result(Status.PUSHED, ran.said());
-		}
 		// With --porcelain, a refused branch is a line starting with !
+		return pushed(ran, branch, Status.PUSHED);
+	}
+
+	/**
+	 * Pushes a branch only if the repository's is still as last seen, so two
+	 * computers never replace each other's without knowing, as for the release
+	 * branch, which is the lock. Git checks it under the repository's own lock,
+	 * with <code>--force-with-lease</code>.
+	 *
+	 * @param folder      Folder of the Git repository.
+	 * @param branch      Branch to push, to the same branch in the repository.
+	 * @param expected    Commit the repository's branch must be at, replaced even
+	 *                    losing what it has that this has not, or
+	 *                    {@link #NOT_THERE} for a branch that must not be there.
+	 * @param repository  Address of the repository.
+	 * @param region      {@link Region} of the repository.
+	 * @param credentials {@link AwsCredentials}.
+	 * @param certificate Certificate to trust, such as AWS Emulator's, or
+	 *                    <code>null</code> for the system's.
+	 * @return {@link Result}, {@link Status#REJECTED} when the repository's
+	 *         branch is not as expected.
+	 * @throws IOException If Git can not be run.
+	 */
+	public static Result pushLeased(Path folder, String branch, String expected, URI repository, Region region,
+			AwsCredentials credentials, Path certificate) throws IOException {
+		Ran ran = git(folder, repository, region, credentials, certificate, "push", "--porcelain",
+				lease(branch, expected), repository.toString(), "refs/heads/" + branch + ":refs/heads/" + branch);
+		return pushed(ran, branch, Status.PUSHED);
+	}
+
+	/**
+	 * Expected for a branch that must not be there.
+	 */
+	public static final String NOT_THERE = "";
+
+	/**
+	 * Obtains the option for Git to push only if the repository's branch is as
+	 * expected.
+	 */
+	private static String lease(String branch, String expected) {
+		if ((expected == null) || (!NOT_THERE.equals(expected) && !expected.matches("[0-9a-f]{40}"))) {
+			throw new IllegalArgumentException("Expected must be a commit, or not there, for " + branch);
+		}
+		return "--force-with-lease=refs/heads/" + branch + ":" + expected;
+	}
+
+	/**
+	 * Obtains the {@link Result} of a push, refused as a line starting with !.
+	 */
+	private static Result pushed(Ran ran, String branch, Status success) {
+		if (ran.exit() == 0) {
+			return new Result(success, ran.said());
+		}
 		for (String line : ran.said().split("\n")) {
 			if (line.startsWith("!\t") && line.contains("refs/heads/" + branch)) {
 				return new Result(Status.REJECTED, ran.said());
 			}
 		}
 		return new Result(Status.FAILED, ran.said());
+	}
+
+	/**
+	 * Deletes a branch only if it is still as last seen, as for the release
+	 * branch, so a lock another computer took meanwhile is never deleted. One
+	 * not there is already deleted.
+	 *
+	 * @param folder      Folder of a Git repository, to run Git in.
+	 * @param branch      Branch to delete in the repository.
+	 * @param expected    Commit the repository's branch must be at.
+	 * @param repository  Address of the repository.
+	 * @param region      {@link Region} of the repository.
+	 * @param credentials {@link AwsCredentials}.
+	 * @param certificate Certificate to trust, such as AWS Emulator's, or
+	 *                    <code>null</code> for the system's.
+	 * @return {@link Result}, {@link Status#REJECTED} when the repository's
+	 *         branch is not as expected.
+	 * @throws IOException If Git can not be run.
+	 */
+	public static Result deleteLeased(Path folder, String branch, String expected, URI repository, Region region,
+			AwsCredentials credentials, Path certificate) throws IOException {
+		if (NOT_THERE.equals(expected)) {
+			throw new IllegalArgumentException("Expected must be a commit, to delete " + branch);
+		}
+		String option = lease(branch, expected);
+		Ran listed = git(folder, repository, region, credentials, certificate, "ls-remote", "--heads",
+				repository.toString(), "refs/heads/" + branch);
+		if (listed.exit() != 0) {
+			return new Result(Status.FAILED, listed.said());
+		}
+		if (!listed.said().contains("refs/heads/" + branch)) {
+			return new Result(Status.DELETED, listed.said());
+		}
+		Ran ran = git(folder, repository, region, credentials, certificate, "push", "--porcelain", option,
+				repository.toString(), ":refs/heads/" + branch);
+		return pushed(ran, branch, Status.DELETED);
 	}
 
 	/**

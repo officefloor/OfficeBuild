@@ -822,6 +822,37 @@ public class DeployerTest {
 			assertEquals(CodePush.Status.DELETED, deployer.deleteBranch(project, "release").status());
 			assertEquals(CodePush.Status.FETCHED, deployer.fetch(other, "main").status(), "Others kept");
 
+			// The lock: taken only when not there, so of two computers only the first has it
+			String person = "-c user.name=Person -c user.email=person@example.com";
+			git(project, (person + " commit -q --allow-empty -m Mine").split(" "));
+			git(project, "branch", "-f", "release");
+			String mine = git(project, "rev-parse", "release");
+			CodePush.Result locked = deployer.pushLeased(project, "release", CodePush.NOT_THERE);
+			assertEquals(CodePush.Status.PUSHED, locked.status(), locked.output());
+			assertEquals(CodePush.Status.FETCHED, deployer.fetch(other, "main").status());
+			git(other, "checkout", "-q", "-B", "release", CodePush.FETCHED_PREFIX + "main");
+			git(other, (person + " commit -q --allow-empty -m Theirs").split(" "));
+			String theirs = git(other, "rev-parse", "release");
+			assertEquals(CodePush.Status.REJECTED, deployer.pushLeased(other, "release", CodePush.NOT_THERE).status(),
+					"Already taken");
+
+			// Taken in its place only as last seen, so a lock that moved since is not lost
+			assertEquals(CodePush.Status.REJECTED, deployer.pushLeased(other, "release", theirs).status(),
+					"Not as seen");
+			CodePush.Result taken = deployer.pushLeased(other, "release", mine);
+			assertEquals(CodePush.Status.PUSHED, taken.status(), taken.output());
+			assertEquals(CodePush.Status.FETCHED, deployer.fetch(project, "release").status());
+			assertEquals(theirs, git(project, "rev-parse", CodePush.FETCHED_PREFIX + "release"));
+
+			// Let go only while still as last seen, so another's lock is never deleted
+			assertEquals(CodePush.Status.REJECTED, deployer.deleteBranchLeased(project, "release", mine).status());
+			assertEquals(CodePush.Status.FETCHED, deployer.fetch(project, "release").status(), "Still held");
+			CodePush.Result letGo = deployer.deleteBranchLeased(other, "release", theirs);
+			assertEquals(CodePush.Status.DELETED, letGo.status(), letGo.output());
+			assertEquals(CodePush.Status.NOT_FOUND, deployer.fetch(project, "release").status());
+			assertEquals(CodePush.Status.DELETED, deployer.deleteBranchLeased(other, "release", theirs).status(),
+					"Not there is let go");
+
 		} finally {
 			try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
 				cloudFormation.deleteStack((request) -> request.stackName(Operations.stackName("push-test")));
