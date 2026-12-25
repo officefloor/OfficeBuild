@@ -11,7 +11,7 @@ RUN apt-get update \
 
 ARG MAVEN_VERSION=3.9.16
 ARG MAVEN_SHA512=831a8591fe20c8243b1dbe7d71e3244f31d1665b0804b2e825e38cbbe5ce0cafb8338851f90780735568773e0a6cd07bbec107cda0b896b008b861075358b6f6
-RUN curl --fail --silent --show-error --location \
+RUN curl --fail --silent --show-error --location --retry 5 \
       "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/${MAVEN_VERSION}/apache-maven-${MAVEN_VERSION}-bin.tar.gz" \
       --output /tmp/maven.tar.gz \
  && echo "${MAVEN_SHA512}  /tmp/maven.tar.gz" | sha512sum --check \
@@ -30,7 +30,7 @@ RUN case "${TARGETARCH:-amd64}" in \
       arm64) arch=arm64; sha256="${NODE_SHA256_ARM64}" ;; \
       *) echo "No Node for ${TARGETARCH}" >&2; exit 1 ;; \
     esac \
- && curl --fail --silent --show-error --location \
+ && curl --fail --silent --show-error --location --retry 5 \
       "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${arch}.tar.xz" \
       --output /tmp/node.tar.xz \
  && echo "${sha256}  /tmp/node.tar.xz" | sha256sum --check \
