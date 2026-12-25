@@ -552,6 +552,9 @@ public class OfficeBuildMcp {
 						"Gives what the application's AWS account costs to run, as last read, never asking AWS, so causing no charge."
 								+ " billing_page means the account is from AWS's new sign up, whose costs only the person sees,"
 								+ " on AWS's Billing page at the address given: send them there, and never guess a cost."
+								+ " read gives the whole account's: spent and forecast this month against the budget, the months"
+								+ " before, any credits left, and each free allowance in use, near marking one close to its limit."
+								+ " no_budget means the person has set no running budget, which See your costs in the menu does."
 								+ " not_read means the costs have not been read, as AWS is not yet connected.",
 						"{\"type\":\"object\",\"properties\":{}}",
 						(arguments, asker, progress, exchange) -> tools.costs()),

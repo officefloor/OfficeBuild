@@ -11,6 +11,7 @@ import org.apache.maven.plugin.MojoFailureException;
 import org.apache.maven.plugins.annotations.Mojo;
 import org.apache.maven.plugins.annotations.Parameter;
 
+import net.officefloor.build.deployer.AccountBudget;
 import net.officefloor.build.deployer.AwsAccess;
 import net.officefloor.build.deployer.Costs;
 import tools.jackson.databind.ObjectMapper;
@@ -26,9 +27,14 @@ import tools.jackson.databind.ObjectMapper;
  * <p>
  * Answers one line, <code>OFFICEBUILD_COSTS</code> then JSON, with a fixed
  * status: <code>billing_page</code>, with the <code>address</code> of AWS's
- * Billing page, for an account from AWS's new sign up, or
- * <code>not_read</code>. Failing, the status is <code>not_connected</code> or
- * <code>failed</code>, and nothing is kept.
+ * Billing page, for an account from AWS's new sign up, <code>read</code>, with
+ * the figures of the account's Budget, <code>no_budget</code> when it has none,
+ * or <code>not_read</code>. Failing, the status is <code>not_connected</code>
+ * or <code>failed</code>, and nothing is kept.
+ * <p>
+ * Given <code>officebuild.budget</code>, it first sets the account's Budget, as
+ * {@link AccountBudget#set}. Refused, the status is
+ * <code>not_an_amount</code>, <code>not_an_email</code> or <code>failed</code>.
  *
  * @author Daniel Sagenschneider
  */
@@ -52,6 +58,19 @@ public class CostsMojo extends AbstractMojo {
 	@Parameter(property = "officebuild.profile")
 	String profile;
 
+	/**
+	 * Dollars a month to set the account's Budget to. Not changed when not given.
+	 */
+	@Parameter(property = "officebuild.budget")
+	String budget;
+
+	/**
+	 * Where AWS emails about the Budget. Needed to make it, and otherwise kept
+	 * when not given.
+	 */
+	@Parameter(property = "officebuild.budgetEmail")
+	String budgetEmail;
+
 	@Parameter(property = "officebuild.emulatorPort")
 	Integer emulatorPort;
 
@@ -72,6 +91,20 @@ public class CostsMojo extends AbstractMojo {
 			access.getCredentials().resolveCredentials();
 		} catch (RuntimeException ex) {
 			this.fail("not_connected", "Not signed in to AWS. Connect to AWS, then try again");
+		}
+
+		// The Budget set first, so what is read is of it
+		if (this.budget != null) {
+			String status;
+			try {
+				status = String.valueOf(
+						Costs.setBudget(access, this.budget, this.budgetEmail, Instant.now()).get("status"));
+			} catch (RuntimeException ex) {
+				status = AccountBudget.FAILED;
+			}
+			if (!AccountBudget.SET.equals(status)) {
+				this.fail(status, "The Budget was not set: " + status);
+			}
 		}
 
 		// Read, then kept whole, so a reader never sees half

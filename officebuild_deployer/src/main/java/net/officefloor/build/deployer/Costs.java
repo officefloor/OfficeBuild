@@ -22,8 +22,9 @@ import tools.jackson.databind.ObjectMapper;
  * {@link #BILLING_PAGE}, with the page's address, for the person to look
  * there. Asking who is signed in needs no rights and costs nothing.
  * <p>
- * The costs of any other account are not read yet, so answer
- * {@link #NOT_READ}.
+ * The costs of any other account are read from its Budget of the name
+ * {@link AccountBudget#NAME}, as {@link AccountBudget#read}. Reading costs
+ * nothing.
  *
  * @author Daniel Sagenschneider
  */
@@ -64,15 +65,60 @@ public final class Costs {
 	 * @return Costs, with <code>status</code>.
 	 */
 	public static Map<String, Object> read(AwsAccess access, Instant now) {
-		String principal;
-		try (StsClient sts = access.configure(StsClient.builder(), Region.US_EAST_1).build()) {
-			principal = sts.getCallerIdentity().arn();
-		}
-		return of(principal, now);
+		return read(access, principal(access), now);
 	}
 
 	/**
-	 * Obtains the costs of who signed in, as when who signed in is already
+	 * Sets the account's Budget, as {@link AccountBudget#set}. An account from
+	 * the new sign up has its costs on AWS's Billing page, so none is made.
+	 *
+	 * @param access {@link AwsAccess}.
+	 * @param amount Dollars a month.
+	 * @param email  Where AWS emails, or <code>null</code> to keep it.
+	 * @param now    Time.
+	 * @return As {@link AccountBudget#set}, else {@link #BILLING_PAGE} or
+	 *         {@link #NOT_READ}.
+	 */
+	public static Map<String, Object> setBudget(AwsAccess access, String amount, String email, Instant now) {
+		String principal = principal(access);
+		String account = account(principal);
+		return (isNewSignUp(principal) || (account == null)) ? of(principal, now)
+				: AccountBudget.set(access, account, amount, email, now);
+	}
+
+	private static String principal(AwsAccess access) {
+		try (StsClient sts = access.configure(StsClient.builder(), Region.US_EAST_1).build()) {
+			return sts.getCallerIdentity().arn();
+		}
+	}
+
+	/**
+	 * Reads the costs of who signed in, as when who signed in is already known.
+	 *
+	 * @param access    {@link AwsAccess}.
+	 * @param principal Who signed in, as an ARN.
+	 * @param now       Time read.
+	 * @return Costs, with <code>status</code>.
+	 */
+	public static Map<String, Object> read(AwsAccess access, String principal, Instant now) {
+		String account = account(principal);
+		return (isNewSignUp(principal) || (account == null)) ? of(principal, now)
+				: AccountBudget.read(access, account, now);
+	}
+
+	/**
+	 * Obtains the account of who signed in.
+	 *
+	 * @param principal Who signed in, as an ARN.
+	 * @return Account, or <code>null</code> if not known.
+	 */
+	public static String account(String principal) {
+		String[] parts = (principal == null) ? new String[0] : principal.split(":");
+		return ((parts.length > 4) && parts[4].matches("\\d{12}")) ? parts[4] : null;
+	}
+
+	/**
+	 * Obtains the costs known without asking AWS, from who signed in, as when who signed in is already
 	 * known, such as from the sign in itself.
 	 *
 	 * @param principal Who signed in, as an ARN.

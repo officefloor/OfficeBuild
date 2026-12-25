@@ -828,7 +828,8 @@ public class OfficeBuildTools {
 	 * them. AWS is never asked, so no charge is caused. Answers
 	 * <code>billing_page</code>, with the <code>address</code> of AWS's Billing
 	 * page, for an account from AWS's new sign up, whose costs only the person
-	 * sees there, or <code>not_read</code>.
+	 * sees there, <code>read</code> with the figures of the account's Budget,
+	 * <code>no_budget</code> when it has none, or <code>not_read</code>.
 	 *
 	 * @return {@link Outcome}.
 	 */
@@ -844,7 +845,21 @@ public class OfficeBuildTools {
 				costs = null; // as if not read
 			}
 		}
-		if ((costs == null) || !"billing_page".equals(costs.get(STATUS))) {
+		Object status = (costs == null) ? null : costs.get(STATUS);
+		if ("read".equals(status) || "no_budget".equals(status)) {
+			Map<String, Object> given = new LinkedHashMap<>(costs);
+			given.remove("account"); // the person's, so never given to the AI
+			return new Outcome(true, "read".equals(status)
+					? "The whole account's costs, in US dollars, as AWS gave them when read. spent and forecast are of"
+							+ " the month from month, in UTC, and budget is what the person wants to stay within. Either"
+							+ " missing means AWS has not worked it out yet. near marks a free allowance close to its"
+							+ " limit. Give only these figures, and never guess a cost"
+					: "The account has no running budget, so what it spends is not known. The person sets one with See"
+							+ " your costs, in the menu. near marks a free allowance close to its limit. Never guess a"
+							+ " cost",
+					given);
+		}
+		if (!"billing_page".equals(status)) {
 			return new Outcome(false, "The costs have not been read. They are read once connected to AWS",
 					Map.of(STATUS, "not_read"));
 		}
@@ -2162,7 +2177,8 @@ public class OfficeBuildTools {
 	 * @param properties Build properties.
 	 * @param progress   Receives what is being done.
 	 * @return {@link Outcome}, with its <code>status</code>:
-	 *         <code>billing_page</code>, <code>not_read</code>,
+	 *         <code>billing_page</code>, <code>read</code>,
+	 *         <code>no_budget</code>, <code>not_read</code>,
 	 *         <code>not_connected</code> or <code>failed</code>.
 	 * @throws Exception If fails to run Maven.
 	 */

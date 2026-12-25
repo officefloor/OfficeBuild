@@ -376,6 +376,20 @@ public class OfficeBuildToolsTest {
 	}
 
 	@Test
+	public void costsOfTheBudget() throws Exception {
+		Path file = this.folder.resolve("costs.json");
+		RecordedMaven maven = new RecordedMaven();
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords).costsFile(file);
+		for (String status : new String[] { "read", "no_budget" }) {
+			Files.writeString(file, "{\"status\":\"" + status + "\",\"account\":\"123456789012\",\"spent\":\"3.22\"}");
+			OfficeBuildTools.Outcome outcome = tools.costs();
+			assertTrue(outcome.isSuccess(), outcome.getMessage());
+			assertEquals(Map.of("status", status, "spent", "3.22"), outcome.getDetails(), "The account never given");
+		}
+		assertEquals(0, maven.arguments.size(), "AWS never asked");
+	}
+
+	@Test
 	public void readsTheCosts() throws Exception {
 		RecordedMaven maven = new RecordedMaven().answer(0, "[INFO] OFFICEBUILD_COSTS {\"status\":\"billing_page\","
 				+ "\"address\":\"https://settings.aws.com/billing\",\"read\":\"2026-12-15T09:00:00Z\"}");

@@ -71,9 +71,9 @@ public class CostsMojoTest {
 		Path file = base.resolve("settings/costs.json");
 		this.mojo(file, access(emulator.getCredentialsProvider())).execute();
 
-		// The emulator signs in as no person of the new sign up
+		// The emulator signs in as no person of the new sign up, with no Budget made
 		JsonNode answer = this.answer();
-		assertEquals("not_read", answer.path("status").asString(), answer.toString());
+		assertEquals("no_budget", answer.path("status").asString(), answer.toString());
 		assertEquals(answer, mapper.readTree(Files.readString(file)), "Kept as answered");
 	}
 
@@ -85,6 +85,16 @@ public class CostsMojoTest {
 		};
 		assertThrows(MojoFailureException.class, () -> this.mojo(file, access(signedOut)).execute());
 		assertEquals("not_connected", this.answer().path("status").asString());
+		assertFalse(Files.exists(file), "Nothing kept");
+	}
+
+	@UsesAwsEmulatorTest
+	public void budgetRefused(@TempDir Path base) {
+		Path file = base.resolve("costs.json");
+		CostsMojo mojo = this.mojo(file, access(emulator.getCredentialsProvider()));
+		mojo.budget = "ten";
+		assertThrows(MojoFailureException.class, mojo::execute);
+		assertEquals("not_an_amount", this.answer().path("status").asString());
 		assertFalse(Files.exists(file), "Nothing kept");
 	}
 
