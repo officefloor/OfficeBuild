@@ -33,6 +33,10 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.release }}
+      next: ${{ steps.version.outputs.next }}
+      template: ${{ steps.template.outputs.developing }}
     steps:
 
     - name: Checkout
@@ -112,13 +116,41 @@ jobs:
         SONATYPE_PASSWORD: ${{ secrets.SONATYPE_PASSWORD }}
         GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
 
-    - name: Tag, and move to the next snapshot
+    - name: Tag
       run: |
         git config user.name "github-actions[bot]"
         git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
         git commit -am "Release ${{ steps.version.outputs.release }}, locked to the template ${{ steps.template.outputs.version }}"
         git tag "v${{ steps.version.outputs.release }}"
-        sed -i "s|<revision>.*</revision>|<revision>${{ steps.version.outputs.next }}</revision>|" platform/pom.xml
-        sed -i "s|<template-version>.*</template-version>|<template-version>${{ steps.template.outputs.developing }}</template-version>|" platform/pom.xml
-        git commit -am "Move to ${{ steps.version.outputs.next }} after releasing ${{ steps.version.outputs.release }}"
-        git push origin "v${{ steps.version.outputs.release }}" HEAD:main
+        git push origin "v${{ steps.version.outputs.release }}"
+
+  # Its own job, so it can be run again by itself, the release being out
+  next:
+    name: Move main to the next snapshot
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # Starts CI on the commit, as main takes only what CI passed on
+      actions: write
+    steps:
+
+    - name: Checkout the release
+      uses: actions/checkout@v7
+      with:
+        ref: v${{ needs.release.outputs.version }}
+        fetch-depth: 0
+
+    - name: Move main to the next snapshot, once CI passes on it
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RELEASED: ${{ needs.release.outputs.version }}
+        NEXT: ${{ needs.release.outputs.next }}
+        TEMPLATE: ${{ needs.release.outputs.template }}
+      run: |
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        sed -i "s|<revision>.*</revision>|<revision>$NEXT</revision>|" platform/pom.xml
+        sed -i "s|<template-version>.*</template-version>|<template-version>$TEMPLATE</template-version>|" platform/pom.xml
+        git commit -am "Move to $NEXT after releasing $RELEASED"
+        .github/to-main.sh "release/$NEXT"
