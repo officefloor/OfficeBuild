@@ -28,6 +28,10 @@ jobs:
   build:
     name: Build and test
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Says CI passed, on a commit a release made
+      statuses: write
     steps:
 
     - name: Check out OfficeBuild
@@ -94,3 +98,15 @@ jobs:
 
     - name: Test OfficeBuild
       run: ./OfficeBuild/test-local.sh
+
+    # main's protection does not count a run started by a workflow, as a release
+    # starts this on its own commit. So its pass is said on the commit, last, only
+    # once all above passed. See .github/to-main.sh
+    - name: Say this passed, for main's protection
+      if: github.event_name == 'workflow_dispatch'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" --silent \
+          -f state=success -f context="Build and test" -f description="CI passed" \
+          -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
