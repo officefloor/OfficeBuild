@@ -179,6 +179,11 @@ public class Domains {
 		if ((dnsServer != null) && !dnsServer.isBlank()) {
 			environment.put("java.naming.provider.url", dnsServer.trim());
 		}
+		// Found through the thread's class loader, and Maven's for a plugin has
+		// not the JDK's own DNS, so every domain would seem not to answer
+		Thread thread = Thread.currentThread();
+		ClassLoader loader = thread.getContextClassLoader();
+		thread.setContextClassLoader(ClassLoader.getPlatformClassLoader());
 		try {
 			InitialDirContext dns = new InitialDirContext(environment);
 			try {
@@ -197,6 +202,8 @@ public class Domains {
 			}
 		} catch (NamingException ex) {
 			return List.of(); // not answering yet
+		} finally {
+			thread.setContextClassLoader(loader);
 		}
 	}
 

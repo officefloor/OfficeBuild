@@ -80,6 +80,17 @@ public class DomainsTest {
 			assertEquals(List.of("ns-1.awsdns-01.org.", "ns-2.awsdns-02.co.uk."),
 					Domains.lookUpNameServers("brought.com", address).stream().sorted().toList());
 			assertEquals(List.of(), Domains.lookUpNameServers("unknown.com", address), "Not answering");
+
+			// Within a Maven plugin, whose class loader has not the JDK's own DNS
+			Thread thread = Thread.currentThread();
+			ClassLoader loader = thread.getContextClassLoader();
+			try (java.net.URLClassLoader plugin = new java.net.URLClassLoader(new java.net.URL[0], null)) {
+				thread.setContextClassLoader(plugin);
+				assertEquals(2, Domains.lookUpNameServers("brought.com", address).size(), "Within a Maven plugin");
+				assertEquals(plugin, thread.getContextClassLoader(), "Should leave the class loader as it was");
+			} finally {
+				thread.setContextClassLoader(loader);
+			}
 		}
 	}
 
