@@ -36,7 +36,6 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.release }}
       next: ${{ steps.version.outputs.next }}
-      template: ${{ steps.template.outputs.developing }}
     steps:
 
     - name: Checkout
@@ -88,7 +87,6 @@ jobs:
           echo "OfficeTemplate has no release. Release it first." >&2
           exit 1
         fi
-        echo "developing=$(sed -n 's|.*<template-version>\(.*\)</template-version>.*|\1|p' platform/pom.xml)" >> "$GITHUB_OUTPUT"
         sed -i "s|<template-version>.*</template-version>|<template-version>$template</template-version>|" platform/pom.xml
         echo "version=$template" >> "$GITHUB_OUTPUT"
         echo "Locked to the template $template"
@@ -146,10 +144,16 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         RELEASED: ${{ needs.release.outputs.version }}
         NEXT: ${{ needs.release.outputs.next }}
-        TEMPLATE: ${{ needs.release.outputs.template }}
       run: |
         git config user.name "github-actions[bot]"
         git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        # In development the platform names the template on its main, as CI builds it
+        TEMPLATE="$(curl --silent --show-error --fail --retry 3 https://raw.githubusercontent.com/officefloor/OfficeTemplate/main/release/pom.xml \
+          | sed -n 's|.*<revision>\(.*\)</revision>.*|\1|p')"
+        if [[ ! "$TEMPLATE" =~ ^[0-9]+\.[0-9]+\.[0-9]+-SNAPSHOT$ ]]; then
+          echo "The template's version on its main could not be read: $TEMPLATE" >&2
+          exit 1
+        fi
         sed -i "s|<revision>.*</revision>|<revision>$NEXT</revision>|" platform/pom.xml
         sed -i "s|<template-version>.*</template-version>|<template-version>$TEMPLATE</template-version>|" platform/pom.xml
         git commit -am "Move to $NEXT after releasing $RELEASED"
