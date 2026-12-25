@@ -102,6 +102,22 @@ jobs:
           fi
           echo "$property is $value"
         done
+
+    # A flaw found is fixed first, so it never goes out: in the tools, and in an
+    # application made from the template on this platform, as people get. Without
+    # tests, as the release after this runs them
+    - name: No known flaws in what it, and an application, depend on
+      env:
+        RELEASE: ${{ steps.version.outputs.release }}
+        TEMPLATE: ${{ steps.template.outputs.version }}
+      run: |
+        LIST=(-DincludeScope=runtime -DoutputFile="$RUNNER_TEMP/dependencies.txt" -DappendOutput=true)
+        mvn -B -ntp -f bom/pom.xml "-Drevision=$RELEASE" install dependency:list -DskipTests "${LIST[@]}"
+        git clone --quiet --depth 1 --branch "v$TEMPLATE" https://github.com/officefloor/OfficeTemplate "$RUNNER_TEMP/template"
+        mvn -B -ntp -f "$RUNNER_TEMP/template/pom.xml" "-Dofficebuild-version=$RELEASE" dependency:list "${LIST[@]}"
+        .github/known-flaws.py "$RUNNER_TEMP/dependencies.txt" officebuild_quality/web/pnpm-lock.yaml \
+          "$RUNNER_TEMP/template/web/pnpm-lock.yaml" "$RUNNER_TEMP/template/tests/pnpm-lock.yaml"
+
     - name: Release to Maven Central
       run: |
         mvn -B -ntp -f bom/pom.xml \
