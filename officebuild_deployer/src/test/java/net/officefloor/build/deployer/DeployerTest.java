@@ -43,6 +43,8 @@ import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.ParameterNotFoundException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Tests the {@link Deployer} against AWS Emulator: stacks through change sets,
@@ -266,6 +268,11 @@ public class DeployerTest {
 
 	private static Deployer.Configuration configuration(Path directory, List<String> progress, boolean isKept)
 			throws Exception {
+		return configuration(directory, progress, isKept, APPLICATION);
+	}
+
+	private static Deployer.Configuration configuration(Path directory, List<String> progress, boolean isKept,
+			String application) throws Exception {
 		Path code = directory.resolve("app.zip");
 		Files.write(code, new byte[] { 'P', 'K', 3, 4, 1, 2, 3 });
 		Path web = directory.resolve("web");
@@ -274,7 +281,7 @@ public class DeployerTest {
 		Files.writeString(web.resolve("index.html"), "<html>Front end</html>");
 		Files.writeString(web.resolve("assets/app-a1b2.js"), "console.log('app');");
 		Files.writeString(web.resolve(".officecloud/component.json"), "{}");
-		return new Deployer.Configuration(deployment(directory, isKept), APPLICATION, Region.US_EAST_1, emulatorAccess())
+		return new Deployer.Configuration(deployment(directory, isKept), application, Region.US_EAST_1, emulatorAccess())
 				.artifact("app", code).artifact("web", web)
 				.providedSecrets((name) -> "provided".equals(name) ? Optional.of("provided-value") : Optional.empty())
 				.answers((ask) -> switch (ask.getName()) {
@@ -678,6 +685,70 @@ public class DeployerTest {
 				iam.deletePolicy((request) -> request.policyArn(boundary));
 			}
 		}
+	}
+
+	/**
+	 * As long as an application's name may be, so CloudFormation would cut it.
+	 */
+	private static final String LONGEST = "an-application-named-as-long-as-is-allow";
+
+	@UsesAwsEmulatorTest
+	public void longestNameIsNeverCut(@TempDir Path directory) throws Exception {
+		assertEquals(40, LONGEST.length());
+		assertThrows(IllegalArgumentException.class,
+				() -> new Deployer.Configuration(directory, LONGEST + "e", Region.US_EAST_1, emulatorAccess()));
+		Deployer deployer = new Deployer(configuration(directory, new ArrayList<>(), true, LONGEST));
+		try {
+			deployer.deploy();
+			Map<String, String> names = namesMade(LONGEST);
+			names.putAll(namesMade(Deployer.codeStackName(LONGEST)));
+			assertEquals(Set.of("Files", "People", "WebBucket", "Role", "CodeBucket"), names.keySet());
+			names.forEach((id, name) -> assertTrue(name.startsWith(LONGEST + "-"), id + " is " + name));
+
+			// Deployed again, each is the same one
+			deployer.deploy();
+			Map<String, String> again = namesMade(LONGEST);
+			again.putAll(namesMade(Deployer.codeStackName(LONGEST)));
+			assertEquals(names, again);
+		} finally {
+			deployer.destroy();
+		}
+	}
+
+	/**
+	 * Obtains the name of each bucket and role of a stack.
+	 */
+	private static Map<String, String> namesMade(String stack) throws Exception {
+		Map<String, String> names = new java.util.TreeMap<>();
+		try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
+			cloudFormation.describeStackResources((request) -> request.stackName(stack)).stackResources().stream()
+					.filter((resource) -> Set.of("AWS::S3::Bucket", "AWS::IAM::Role").contains(resource.resourceType()))
+					.forEach((resource) -> names.put(resource.logicalResourceId(), resource.physicalResourceId()));
+		}
+		return names;
+	}
+
+	@Test
+	public void namesOnlyWhatWouldBeCut() {
+		String template = "{\"Resources\":{\"FilesBucketWeb\":{\"Type\":\"AWS::S3::Bucket\"},"
+				+ "\"RoleApp\":{\"Type\":\"AWS::IAM::Role\",\"Properties\":{\"Path\":\"/\"}},"
+				+ "\"RoleOfALongerName\":{\"Type\":\"AWS::IAM::Role\"},\"Topic\":{\"Type\":\"AWS::SNS::Topic\"}}}";
+		assertEquals(template, Deployer.withFullNames(template, null, "shop", "shop"), "Short, so CloudFormation names it");
+
+		// Named with the whole of the application's name, within what AWS allows
+		String named = Deployer.withFullNames(template, null, LONGEST, LONGEST);
+		JsonNode resources = new ObjectMapper().readTree(named).path("Resources");
+		String bucket = resources.path("FilesBucketWeb").path("Properties").path("BucketName").asString();
+		assertTrue(bucket.matches(LONGEST + "-filesbuck-[0-9a-f]{12}"), bucket);
+		assertEquals(63, bucket.length());
+		String role = resources.path("RoleOfALongerName").path("Properties").path("RoleName").asString();
+		assertTrue(role.startsWith(LONGEST + "-") && (role.length() <= 64), role);
+		assertFalse(resources.path("RoleApp").path("Properties").has("RoleName"), "Fits, so CloudFormation names it");
+		assertFalse(resources.path("Topic").has("Properties"));
+
+		// Deployed, so keeps its name, and one CloudFormation named is never replaced
+		assertEquals(named, Deployer.withFullNames(template, named, LONGEST, LONGEST));
+		assertEquals(template, Deployer.withFullNames(template, template, LONGEST, LONGEST));
 	}
 
 	@Test

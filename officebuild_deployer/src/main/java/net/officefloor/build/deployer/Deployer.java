@@ -2329,6 +2329,73 @@ public class Deployer {
 	}
 
 	/**
+	 * Length of what CloudFormation ends the names it makes with.
+	 */
+	private static final int GENERATED_SUFFIX = 12;
+
+	/**
+	 * Names each bucket and role whose name CloudFormation would cut short, so
+	 * every one begins with the whole of the application's name. The deploy
+	 * role, the build and the boundary are allowed only those that do.
+	 * CloudFormation cuts the stack's name to fit, so a long application name
+	 * would lose its end. One already deployed keeps the name it has, as another
+	 * name would replace it, with what it holds.
+	 *
+	 * @param templateBody Template.
+	 * @param deployedBody Template deployed, or <code>null</code> if none.
+	 * @param stack        Name of the stack.
+	 * @param application  Name of the application.
+	 * @return Template, with those names.
+	 */
+	static String withFullNames(String templateBody, String deployedBody, String stack, String application) {
+		ObjectMapper mapper = new ObjectMapper();
+		ObjectNode template = (ObjectNode) mapper.readTree(templateBody);
+		JsonNode deployed = (deployedBody == null) ? mapper.createObjectNode()
+				: mapper.readTree(deployedBody).path("Resources");
+		boolean changed = false;
+		for (Map.Entry<String, JsonNode> entry : template.path("Resources").properties()) {
+			String id = entry.getKey();
+			ObjectNode resource = (ObjectNode) entry.getValue();
+			String property;
+			int most;
+			switch (resource.path("Type").asString("")) {
+			case "AWS::S3::Bucket":
+				property = "BucketName";
+				most = 63;
+				break;
+			case "AWS::IAM::Role":
+				property = "RoleName";
+				most = 64;
+				break;
+			default:
+				continue;
+			}
+			if (resource.path("Properties").has(property)
+					|| ((stack.length() + 1 + id.length() + 1 + GENERATED_SUFFIX) <= most)) {
+				continue;
+			}
+			String name;
+			if (deployed.has(id)) {
+				name = deployed.path(id).path("Properties").path(property).asString(null);
+				if (name == null) {
+					continue; // named by CloudFormation, so left so
+				}
+			} else {
+				// Random, as a bucket's name is unique across every account
+				String random = java.util.UUID.randomUUID().toString().replace("-", "").substring(0,
+						GENERATED_SUFFIX);
+				int left = most - application.length() - 1 - 1 - random.length();
+				name = application + "-" + id.toLowerCase(Locale.ROOT).substring(0, Math.min(left, id.length())) + "-"
+						+ random;
+			}
+			JsonNode properties = resource.path("Properties");
+			(properties.isObject() ? (ObjectNode) properties : resource.putObject("Properties")).put(property, name);
+			changed = true;
+		}
+		return changed ? mapper.writeValueAsString(template) : templateBody;
+	}
+
+	/**
 	 * Deploys a stack through a change set.
 	 *
 	 * @return Outputs of the stack.
@@ -2366,8 +2433,18 @@ public class Deployer {
 
 			// What a component keeps, such as the people signed in, stays when the
 			// component is taken away, so is carried forward as deployed
-			String templateBody = (existing == null) ? deployingBody
+			String carriedBody = (existing == null) ? deployingBody
 					: this.carryForwardKept(cloudFormation, name, deployingBody);
+
+			// The operations stack is made with the person's own rights, so may be
+			// named anything
+			String templateBody = Operations.stackName(this.configuration.application).equals(name) ? carriedBody
+					: withFullNames(carriedBody,
+							(existing == null) ? null
+									: cloudFormation.getTemplate(
+											(request) -> request.stackName(name).templateStage(TemplateStage.ORIGINAL))
+											.templateBody(),
+							name, this.configuration.application);
 
 			// Template, sent or uploaded if large
 			String templateUrl = null;
