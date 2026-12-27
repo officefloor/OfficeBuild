@@ -390,6 +390,12 @@ public class OfficeBuildTools {
 	private final Object starting = new Object();
 
 	/**
+	 * Which of {@link #runs} is building or starting the application, or 0 when
+	 * none is, so a build stops it rather than taking away what it starts from.
+	 */
+	private final java.util.concurrent.atomic.AtomicLong beingRun = new java.util.concurrent.atomic.AtomicLong();
+
+	/**
 	 * Instantiate.
 	 *
 	 * @param folder    Folder of the application's project.
@@ -552,15 +558,20 @@ public class OfficeBuildTools {
 	public Outcome build(boolean isTests, Map<String, String> properties, Consumer<String> progress)
 			throws Exception {
 		Project project = Project.find(this.folder);
-		this.stopToBuild(progress);
 		List<String> arguments = new ArrayList<>(List.of("-B", "install"));
 		boolean isTestsRun = isTests && !this.prototyping;
 		if (!isTestsRun) {
 			arguments.add("-DskipTests");
 		}
 		arguments.addAll(properties(properties));
-		Run run = isTestsRun ? this.runTests(project, arguments, Map.of(), progress)
-				: this.run(project, arguments, Map.of(), progress);
+		Run run;
+		this.lockToBuild(progress);
+		try {
+			run = isTestsRun ? this.runTests(project, arguments, Map.of(), progress)
+					: this.run(project, arguments, Map.of(), progress);
+		} finally {
+			this.building.unlock();
+		}
 		return run.isSuccess()
 				? new Outcome(true, "Built " + project.getApplication() + (isTestsRun ? ", with its tests passing" : ""),
 						Map.of())
@@ -594,20 +605,44 @@ public class OfficeBuildTools {
 	 */
 	public Outcome run(String change, String prompt, String startedFrom, Map<String, String> properties,
 			Consumer<String> progress) throws Exception {
+		long number;
 		this.stop();
-		long number = this.runs.get();
+		synchronized (this.starting) {
+			number = this.runs.get();
+			this.beingRun.set(number);
+		}
+		try {
+			return this.run(number, change, prompt, startedFrom, properties, progress);
+		} finally {
+			this.beingRun.compareAndSet(number, 0);
+		}
+	}
+
+	/**
+	 * Builds then runs the application, unless stopped meanwhile.
+	 */
+	private Outcome run(long number, String change, String prompt, String startedFrom,
+			Map<String, String> properties, Consumer<String> progress) throws Exception {
 		Project project = Project.find(this.folder);
 
 		// Built first, as what runs is what was built
-		Outcome failed = this.components(List.of(ComponentServer.BUILD_TOOL), null, progress, new ArrayList<>());
-		if (failed != null) {
-			return status(failed, "build_failed");
-		}
-		List<String> build = new ArrayList<>(List.of("-B", "install", "-DskipTests"));
-		build.addAll(properties(properties));
-		Run built = this.run(project, build, Map.of(), progress);
-		if (!built.isSuccess()) {
-			return status(built.failure("Building " + project.getApplication() + " failed"), "build_failed");
+		this.building.lock();
+		try {
+			if (this.runs.get() != number) {
+				return stopped(); // building now would rewrite what a later run starts from
+			}
+			Outcome failed = this.components(List.of(ComponentServer.BUILD_TOOL), null, progress, new ArrayList<>());
+			if (failed != null) {
+				return status(failed, "build_failed");
+			}
+			List<String> build = new ArrayList<>(List.of("-B", "install", "-DskipTests"));
+			build.addAll(properties(properties));
+			Run built = this.run(project, build, Map.of(), progress);
+			if (!built.isSuccess()) {
+				return status(built.failure("Building " + project.getApplication() + " failed"), "build_failed");
+			}
+		} finally {
+			this.building.unlock();
 		}
 
 		// Run, until its status
@@ -755,8 +790,9 @@ public class OfficeBuildTools {
 
 	/**
 	 * <p>
-	 * Stops the application running locally, as building rewrites what it runs
-	 * from: the back end's classes and the front end's built files.
+	 * Stops the application running locally, or being started, as building
+	 * rewrites what it runs from: the back end's classes and the front end's
+	 * built files.
 	 * <p>
 	 * Until something is built, the application keeps running as the person left
 	 * it, so the AI sees and works its window. OfficeAssistant sees it stop and
@@ -766,9 +802,38 @@ public class OfficeBuildTools {
 	 * @throws InterruptedException If interrupted waiting.
 	 */
 	void stopToBuild(Consumer<String> progress) throws InterruptedException {
-		if (this.running.get() != null) {
+		if ((this.running.get() != null) || this.isBeingRun()) {
 			progress.accept("Stopping the application, to build it");
 			this.stop();
+		}
+	}
+
+	/**
+	 * Indicates whether the application is being built or started, to run.
+	 *
+	 * @return <code>true</code> if being run, and not stopped since.
+	 */
+	boolean isBeingRun() {
+		long run = this.beingRun.get();
+		return (run != 0) && (run == this.runs.get());
+	}
+
+	/**
+	 * Holds {@link #building}, with the application stopped. Stopped before
+	 * waiting, so it is not started for nothing, and again once held, as it may
+	 * have been run while waiting.
+	 *
+	 * @param progress Receives what is being done.
+	 * @throws InterruptedException If interrupted waiting.
+	 */
+	private void lockToBuild(Consumer<String> progress) throws InterruptedException {
+		this.stopToBuild(progress);
+		this.building.lock();
+		try {
+			this.stopToBuild(progress);
+		} catch (InterruptedException | RuntimeException ex) {
+			this.building.unlock();
+			throw ex;
 		}
 	}
 
@@ -1342,10 +1407,25 @@ public class OfficeBuildTools {
 
 	/**
 	 * Checks the application, with the goal that builds and tests the back end,
-	 * and whether to check the quality of its code.
+	 * and whether to check the quality of its code. Nothing else is built until
+	 * it ends.
 	 */
 	private Outcome check(Map<String, String> properties, io.modelcontextprotocol.server.McpSyncServerExchange exchange,
 			Consumer<String> progress, String goal, boolean isQuality, String since) throws Exception {
+		this.lockToBuild(progress);
+		try {
+			return this.checkBuilt(properties, exchange, progress, goal, isQuality, since);
+		} finally {
+			this.building.unlock();
+		}
+	}
+
+	/**
+	 * Checks the application, while {@link #building} is held.
+	 */
+	private Outcome checkBuilt(Map<String, String> properties,
+			io.modelcontextprotocol.server.McpSyncServerExchange exchange, Consumer<String> progress, String goal,
+			boolean isQuality, String since) throws Exception {
 		Project project = Project.find(this.folder);
 
 		// Measured afresh, so only this run's tests count
@@ -1355,7 +1435,6 @@ public class OfficeBuildTools {
 			Git.delete(measures);
 			environment = Map.of(COVERAGE_FOLDER, measures.toString());
 		}
-		this.stopToBuild(progress);
 		List<String> checked = new ArrayList<>();
 		Outcome failed = this.components(List.of(ComponentServer.BUILD_TOOL, ComponentServer.TEST_TOOL), exchange,
 				progress, checked);

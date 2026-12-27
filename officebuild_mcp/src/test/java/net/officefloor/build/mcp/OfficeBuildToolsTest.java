@@ -214,6 +214,105 @@ public class OfficeBuildToolsTest {
 		}
 	}
 
+	/**
+	 * Maven holding its first build until let go, recording what it is asked.
+	 */
+	private static class HeldMaven implements Maven {
+
+		private final java.util.concurrent.CountDownLatch building = new java.util.concurrent.CountDownLatch(1);
+
+		private final java.util.concurrent.CountDownLatch letGo = new java.util.concurrent.CountDownLatch(1);
+
+		private final java.util.concurrent.atomic.AtomicInteger builds = new java.util.concurrent.atomic.AtomicInteger();
+
+		private final java.util.concurrent.atomic.AtomicInteger starts = new java.util.concurrent.atomic.AtomicInteger();
+
+		@Override
+		public int run(Path folder, List<String> arguments, Map<String, String> environment,
+				java.util.function.Consumer<String> output) throws InterruptedException {
+			this.builds.incrementAndGet();
+			this.building.countDown();
+			this.letGo.await();
+			return 0;
+		}
+
+		@Override
+		public Started start(Path folder, List<String> arguments, Map<String, String> environment,
+				java.util.function.Consumer<String> output) {
+			this.starts.incrementAndGet();
+			throw new IllegalStateException("Not started, as what it starts from is being built");
+		}
+	}
+
+	@Test
+	public void buildStopsWhatIsBeingStarted() throws Exception {
+		HeldMaven maven = new HeldMaven();
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+		java.util.concurrent.ExecutorService threads = java.util.concurrent.Executors.newCachedThreadPool();
+		try {
+			java.util.concurrent.Future<OfficeBuildTools.Outcome> running = threads
+					.submit(() -> tools.run(null, null, null, Map.of(), (message) -> {
+					}));
+			assertTrue(maven.building.await(10, java.util.concurrent.TimeUnit.SECONDS));
+
+			// The AI builds while the run is still building, so before anything runs
+			java.util.concurrent.CountDownLatch told = new java.util.concurrent.CountDownLatch(1);
+			java.util.concurrent.Future<OfficeBuildTools.Outcome> build = threads
+					.submit(() -> tools.build(false, Map.of(), (message) -> {
+						if ("Stopping the application, to build it".equals(message)) {
+							told.countDown();
+						}
+					}));
+			assertTrue(told.await(10, java.util.concurrent.TimeUnit.SECONDS), "Stops the one being started");
+			while (tools.isBeingRun()) {
+				Thread.sleep(10); // stopped just after it is told
+			}
+			maven.letGo.countDown();
+
+			// Stopped, rather than failing as the build takes away what it starts from
+			assertEquals("stopped",
+					running.get(10, java.util.concurrent.TimeUnit.SECONDS).getDetails().get("status"));
+			assertTrue(build.get(10, java.util.concurrent.TimeUnit.SECONDS).isSuccess());
+			assertEquals(0, maven.starts.get(), "Never started");
+		} finally {
+			maven.letGo.countDown();
+			threads.shutdownNow();
+		}
+	}
+
+	@Test
+	public void stoppedWhileWaitingBuildsNothing() throws Exception {
+		HeldMaven maven = new HeldMaven();
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+		java.util.concurrent.ExecutorService threads = java.util.concurrent.Executors.newCachedThreadPool();
+		try {
+			java.util.concurrent.Future<OfficeBuildTools.Outcome> build = threads
+					.submit(() -> tools.build(false, Map.of(), (message) -> {
+					}));
+			assertTrue(maven.building.await(10, java.util.concurrent.TimeUnit.SECONDS));
+
+			// Run while the AI builds, so waits for it, then is stopped
+			java.util.concurrent.Future<OfficeBuildTools.Outcome> running = threads
+					.submit(() -> tools.run(null, null, null, Map.of(), (message) -> {
+					}));
+			long end = System.currentTimeMillis() + 10_000;
+			while (!tools.isBeingRun() && (System.currentTimeMillis() < end)) {
+				Thread.sleep(10);
+			}
+			assertTrue(tools.isBeingRun());
+			tools.stop();
+			maven.letGo.countDown();
+			assertEquals("stopped",
+					running.get(10, java.util.concurrent.TimeUnit.SECONDS).getDetails().get("status"));
+			assertTrue(build.get(10, java.util.concurrent.TimeUnit.SECONDS).isSuccess());
+			assertEquals(1, maven.builds.get(), "Only the AI's build, as another would rewrite what a later run starts from");
+			assertEquals(0, maven.starts.get(), "Never started");
+		} finally {
+			maven.letGo.countDown();
+			threads.shutdownNow();
+		}
+	}
+
 	@Test
 	public void stopWhileStarting() throws Exception {
 
