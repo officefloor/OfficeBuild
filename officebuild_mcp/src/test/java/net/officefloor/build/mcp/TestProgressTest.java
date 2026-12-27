@@ -54,6 +54,11 @@ public class TestProgressTest {
 		assertEquals(this.folder.resolve(TestProgress.BLACK_BOX_FILE).toAbsolutePath().toString(),
 				environment.get("OFFICEBUILD_BLACK_BOX_PROGRESS"));
 		assertTrue(this.tests().contains("\"kind\":\"before\""));
+
+		// One failing on the code from before the change is enough, while every test of the change is run
+		assertEquals("true", environment.get("OFFICEBUILD_STOP_AT_FAILURE"));
+		assertEquals("false",
+				new TestProgress(this.folder).begin(TestProgress.CHANGE).environment().get("OFFICEBUILD_STOP_AT_FAILURE"));
 	}
 
 	private String tests() throws Exception {
