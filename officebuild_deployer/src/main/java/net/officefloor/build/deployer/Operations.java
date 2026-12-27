@@ -19,7 +19,7 @@ public class Operations {
 	 * Version of the operations stack, raised as it changes, so an older one is
 	 * upgraded. Matches the <code>Version</code> output of its template.
 	 */
-	public static final int VERSION = 1;
+	public static final int VERSION = 2;
 
 	/**
 	 * Repository of the build images, tagged with the platform's version.
@@ -201,8 +201,45 @@ public class Operations {
 	 * @param run    {@link Run}.
 	 * @param action Action running, such as {@link #DEPLOY_ACTION}, or
 	 *               <code>null</code> when not running or not known.
+	 * @param parts  {@link Parts} while {@link #DEPLOY_ACTION} runs, or
+	 *               <code>null</code> when not deploying or none is told yet.
 	 */
-	public static record Progress(Run run, String action) {
+	public static record Progress(Run run, String action, Parts parts) {
+	}
+
+	/**
+	 * How many of the application's parts AWS has made in a deploy.
+	 *
+	 * @param done Parts made.
+	 * @param of   Parts to make, of the stacks begun so far.
+	 */
+	public static record Parts(int done, int of) {
+	}
+
+	/**
+	 * How {@link Deployer} tells how many of a stack's parts are made.
+	 */
+	private static final java.util.regex.Pattern PARTS_MADE = java.util.regex.Pattern
+			.compile("Made (\\d+) of (\\d+) parts of (\\S+)");
+
+	/**
+	 * Obtains how many parts a deploy has made, from its log. The stacks are
+	 * made one after another, so all those begun are counted together.
+	 *
+	 * @param log Lines of the deploy's log.
+	 * @return {@link Parts}, or <code>null</code> if none is told.
+	 */
+	static Parts partsMade(java.util.List<String> log) {
+		java.util.Map<String, Parts> stacks = new java.util.HashMap<>();
+		for (String line : log) {
+			java.util.regex.Matcher told = PARTS_MADE.matcher(line);
+			if (told.find()) {
+				stacks.put(told.group(3), new Parts(Integer.parseInt(told.group(1)), Integer.parseInt(told.group(2))));
+			}
+		}
+		return stacks.isEmpty() ? null
+				: new Parts(stacks.values().stream().mapToInt(Parts::done).sum(),
+						stacks.values().stream().mapToInt(Parts::of).sum());
 	}
 
 	/**

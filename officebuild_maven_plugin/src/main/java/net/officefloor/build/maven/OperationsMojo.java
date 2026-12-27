@@ -40,7 +40,9 @@ import tools.jackson.databind.ObjectMapper;
  * <p>
  * Given <code>officebuild.commit</code>, the run is the latest of that commit,
  * <code>none</code> until the pipeline starts it, with the <code>action</code>
- * running, <code>CheckVersion</code> or <code>Deploy</code>. Given
+ * running, <code>CheckVersion</code> or <code>Deploy</code>. While deploying,
+ * <code>parts_made</code> and <code>parts_of</code> are how many of the
+ * application's parts AWS has made, once its log tells. Given
  * <code>officebuild.startRun</code>, a run is started first, deploying the
  * commit given, or the <code>release</code> branch as it now is, adding
  * <code>started</code>. Nothing else starts a run: pushing starts nothing.
@@ -203,6 +205,10 @@ public class OperationsMojo extends AbstractMojo {
 			answer.put("run", progress.run().name());
 			if (progress.action() != null) {
 				answer.put("action", progress.action());
+			}
+			if (progress.parts() != null) {
+				answer.put("parts_made", progress.parts().done());
+				answer.put("parts_of", progress.parts().of());
 			}
 		} catch (MojoFailureException ex) {
 			throw ex;

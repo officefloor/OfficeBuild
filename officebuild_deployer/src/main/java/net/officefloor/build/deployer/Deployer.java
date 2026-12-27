@@ -713,7 +713,7 @@ public class Deployer {
 	public Operations.Progress run(String commit) {
 		String pipeline = this.operationsOutputs().get(Operations.PIPELINE_OUTPUT);
 		if (pipeline == null) {
-			return new Operations.Progress(Operations.Run.none, null);
+			return new Operations.Progress(Operations.Run.none, null, null);
 		}
 		try (CodePipelineClient codePipeline = this.pipelineClient()) {
 			PipelineExecutionSummary run = null;
@@ -727,19 +727,19 @@ public class Deployer {
 				}
 			}
 			if (run == null) {
-				return new Operations.Progress(Operations.Run.none, null);
+				return new Operations.Progress(Operations.Run.none, null, null);
 			}
 			String id = run.pipelineExecutionId();
 			switch (run.status()) {
 			case IN_PROGRESS:
 			case STOPPING:
-				return new Operations.Progress(Operations.Run.running, this.runningAction(codePipeline, pipeline, id));
+				return this.running(codePipeline, pipeline, id);
 			case SUCCEEDED:
-				return new Operations.Progress(Operations.Run.succeeded, null);
+				return new Operations.Progress(Operations.Run.succeeded, null, null);
 			case FAILED:
 				break;
 			default:
-				return new Operations.Progress(Operations.Run.failed, null);
+				return new Operations.Progress(Operations.Run.failed, null, null);
 			}
 
 			// Which action failed, and for Check version, why
@@ -751,32 +751,48 @@ public class Deployer {
 					continue;
 				}
 				if (Operations.DEPLOY_ACTION.equals(action.actionName())) {
-					return new Operations.Progress(Operations.Run.deploy_failed, null);
+					return new Operations.Progress(Operations.Run.deploy_failed, null, null);
 				}
 				if (Operations.CHECK_VERSION_ACTION.equals(action.actionName())) {
-					String build = (action.output() == null) || (action.output().executionResult() == null) ? null
-							: action.output().executionResult().externalExecutionId();
+					String build = buildId(action);
 					return new Operations.Progress("image_not_found".equals(this.checkVersionStatus(build))
 							? Operations.Run.image_not_found
-							: Operations.Run.failed, null);
+							: Operations.Run.failed, null, null);
 				}
 			}
-			return new Operations.Progress(Operations.Run.failed, null);
+			return new Operations.Progress(Operations.Run.failed, null, null);
 		}
 	}
 
 	/**
-	 * Obtains the action of a run under way.
+	 * Obtains how a run under way is going: the action running, and while it
+	 * deploys, how many of the application's parts are made.
 	 */
-	private String runningAction(CodePipelineClient codePipeline, String pipeline, String id) {
+	private Operations.Progress running(CodePipelineClient codePipeline, String pipeline, String id) {
 		for (ActionExecutionDetail action : codePipeline.listActionExecutions(
 				(request) -> request.pipelineName(pipeline).filter((filter) -> filter.pipelineExecutionId(id)))
 				.actionExecutionDetails()) {
 			if (action.status() == ActionExecutionStatus.IN_PROGRESS) {
-				return action.actionName();
+				Operations.Parts parts = null;
+				if (Operations.DEPLOY_ACTION.equals(action.actionName())) {
+					try {
+						parts = Operations.partsMade(this.buildLog(buildId(action)));
+					} catch (software.amazon.awssdk.core.exception.SdkException ex) {
+						// Read only to tell, so never stops the run being followed
+					}
+				}
+				return new Operations.Progress(Operations.Run.running, action.actionName(), parts);
 			}
 		}
-		return null;
+		return new Operations.Progress(Operations.Run.running, null, null);
+	}
+
+	/**
+	 * Obtains the id of an action's build, or <code>null</code> if none yet.
+	 */
+	private static String buildId(ActionExecutionDetail action) {
+		return (action.output() == null) || (action.output().executionResult() == null) ? null
+				: action.output().executionResult().externalExecutionId();
 	}
 
 	/**
@@ -823,25 +839,53 @@ public class Deployer {
 	 * @return Status, or <code>null</code> if not found.
 	 */
 	private String checkVersionStatus(String buildId) {
+		String status = null;
+		for (String line : this.buildLog(buildId)) {
+			String found = Operations.checkVersionStatus(line);
+			if (found != null) {
+				status = found;
+			}
+		}
+		return status;
+	}
+
+	/**
+	 * Most pages read of a build's log, each up to 10,000 lines.
+	 */
+	private static final int MAX_LOG_PAGES = 10;
+
+	/**
+	 * Reads the log of a build, so far.
+	 *
+	 * @param buildId Id of the build, or <code>null</code> if none.
+	 * @return Lines, empty if there is no log yet.
+	 */
+	private List<String> buildLog(String buildId) {
+		List<String> lines = new ArrayList<>();
 		if (buildId == null) {
-			return null;
+			return lines;
 		}
 		try (CodeBuildClient codeBuild = this.client(CodeBuildClient.builder(), this.configuration.region);
 				CloudWatchLogsClient logs = this.client(CloudWatchLogsClient.builder(), this.configuration.region)) {
 			List<Build> builds = codeBuild.batchGetBuilds((request) -> request.ids(buildId)).builds();
 			if (builds.isEmpty() || (builds.get(0).logs() == null) || (builds.get(0).logs().streamName() == null)) {
-				return null;
+				return lines;
 			}
 			LogsLocation location = builds.get(0).logs();
-			String status = null;
-			for (OutputLogEvent event : logs.getLogEvents((request) -> request.logGroupName(location.groupName())
-					.logStreamName(location.streamName()).startFromHead(true)).events()) {
-				String found = Operations.checkVersionStatus(event.message());
-				if (found != null) {
-					status = found;
+			String next = null;
+			for (int i = 0; i < MAX_LOG_PAGES; i++) {
+				String token = next;
+				var page = logs.getLogEvents((request) -> request.logGroupName(location.groupName())
+						.logStreamName(location.streamName()).startFromHead(true).nextToken(token));
+				for (OutputLogEvent event : page.events()) {
+					lines.add(String.valueOf(event.message()));
+				}
+				next = page.nextForwardToken();
+				if ((next == null) || next.equals(token)) {
+					break; // the same again is the end
 				}
 			}
-			return status;
+			return lines;
 		}
 	}
 
@@ -2432,30 +2476,32 @@ public class Deployer {
 			ChangeSetType type = (existing == null) ? ChangeSetType.CREATE : ChangeSetType.UPDATE;
 
 			// What a component keeps, such as the people signed in, stays when the
-			// component is taken away, so is carried forward as deployed
-			String carriedBody = (existing == null) ? deployingBody
-					: this.carryForwardKept(cloudFormation, name, deployingBody);
-
-			// The operations stack is made with the person's own rights, so may be
-			// named anything
-			String templateBody = Operations.stackName(this.configuration.application).equals(name) ? carriedBody
-					: withFullNames(carriedBody,
-							(existing == null) ? null
-									: cloudFormation.getTemplate(
-											(request) -> request.stackName(name).templateStage(TemplateStage.ORIGINAL))
-											.templateBody(),
-							name, this.configuration.application);
+			// component is taken away, so is carried forward as deployed. The
+			// operations stack has no component, is YAML, and is made with the
+			// person's own rights, so goes as it is
+			String templateBody = deployingBody;
+			if (!Operations.stackName(this.configuration.application).equals(name)) {
+				String deployedBody = null;
+				if (existing != null) {
+					deployedBody = cloudFormation
+							.getTemplate((request) -> request.stackName(name).templateStage(TemplateStage.ORIGINAL))
+							.templateBody();
+					templateBody = this.carryForwardKept(name, deployingBody, deployedBody);
+				}
+				templateBody = withFullNames(templateBody, deployedBody, name, this.configuration.application);
+			}
+			String body = templateBody;
 
 			// Template, sent or uploaded if large
 			String templateUrl = null;
-			if ((templateBody.length() > MAX_TEMPLATE_BODY) && (codeBucket != null)) {
+			if ((body.length() > MAX_TEMPLATE_BODY) && (codeBucket != null)) {
 				String key = "templates/" + name + "/"
 						+ HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
-								.digest(templateBody.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
+								.digest(body.getBytes(java.nio.charset.StandardCharsets.UTF_8)))
 						+ ".json";
 				try (S3Client s3 = this.s3()) {
 					s3.putObject((request) -> request.bucket(codeBucket).key(key).contentType("application/json"),
-							RequestBody.fromString(templateBody));
+							RequestBody.fromString(body));
 					templateUrl = s3.utilities().getUrl((request) -> request.bucket(codeBucket).key(key)).toString();
 				}
 			}
@@ -2473,7 +2519,7 @@ public class Deployer {
 				if (url != null) {
 					request.templateURL(url);
 				} else {
-					request.templateBody(templateBody);
+					request.templateBody(body);
 				}
 			});
 			DescribeChangeSetResponse changeSet = this.awaitChangeSet(cloudFormation, name, changeSetName);
@@ -2503,9 +2549,7 @@ public class Deployer {
 	 *
 	 * @return The template to deploy.
 	 */
-	private String carryForwardKept(CloudFormationClient cloudFormation, String name, String templateBody) {
-		String deployedBody = cloudFormation
-				.getTemplate((request) -> request.stackName(name).templateStage(TemplateStage.ORIGINAL)).templateBody();
+	private String carryForwardKept(String name, String templateBody, String deployedBody) {
 		List<String> kept = new ArrayList<>();
 		String carried = KeptResources.carryForward(name, templateBody, deployedBody, kept);
 		for (String logicalId : kept) {

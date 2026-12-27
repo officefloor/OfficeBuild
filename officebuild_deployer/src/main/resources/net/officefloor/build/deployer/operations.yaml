@@ -288,6 +288,8 @@ Resources:
               - Effect: Allow
                 Action:
                   - cloudformation:DescribeStacks
+                  # What is deployed, so what is kept is carried forward, and names stay
+                  - cloudformation:GetTemplate
                   - cloudformation:DescribeStackEvents
                   - cloudformation:ListStackResources
                   - cloudformation:DescribeChangeSet
@@ -329,6 +331,7 @@ Resources:
               - Effect: Allow
                 Action:
                   - cognito-idp:SetUserPoolMfaConfig
+                  - cognito-idp:DescribeIdentityProvider
                   - cognito-idp:UpdateIdentityProvider
                   - cognito-idp:DescribeUserPoolClient
                   - cognito-idp:ListUsersInGroup
@@ -479,7 +482,7 @@ Resources:
 Outputs:
   Version:
     Description: Version of the operations stack, raised by OfficeBuild as it changes
-    Value: "1"
+    Value: "2"
   Pipeline:
     Value: !Ref Pipeline
   DeployRole:

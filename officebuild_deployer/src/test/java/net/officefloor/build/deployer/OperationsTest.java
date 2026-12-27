@@ -92,6 +92,20 @@ public class OperationsTest {
 	}
 
 	@Test
+	public void partsMadeFromTheDeploysLog() {
+		assertNull(Operations.partsMade(java.util.List.of()), "Not begun");
+		assertNull(Operations.partsMade(java.util.List.of("[INFO] Creating shop-code")), "None told");
+		assertEquals(new Operations.Parts(0, 25),
+				Operations.partsMade(java.util.List.of("[INFO] Made 0 of 25 parts of shop\n")));
+
+		// The latest told of each stack, all together
+		assertEquals(new Operations.Parts(14, 27),
+				Operations.partsMade(java.util.List.of("[INFO] Made 0 of 2 parts of shop-code\n",
+						"[INFO] Made 2 of 2 parts of shop-code\n", "[INFO] Uploading", "[INFO] Made 3 of 25 parts of shop\n",
+						"[INFO] Made 12 of 25 parts of shop\n")));
+	}
+
+	@Test
 	public void checkVersionStatusFromItsLog() {
 		assertEquals("image_not_found", Operations
 				.checkVersionStatus("OFFICEBUILD_PIPELINE {\"status\":\"image_not_found\",\"version\":\"1.0.0\"}"));
@@ -319,6 +333,75 @@ public class OperationsTest {
 						.policyArn(Operations.READ_ONLY_POLICY));
 				iam.deleteRolePolicy((request) -> request.roleName(Operations.INVESTIGATE_ROLE).policyName("no-data"));
 				iam.deleteRole((request) -> request.roleName(Operations.INVESTIGATE_ROLE));
+			}
+		}
+	}
+
+	/**
+	 * What the build calls, so its role must allow each. AWS Emulator refuses
+	 * nothing, so one missing is otherwise found only as a real release fails.
+	 */
+	@Test
+	public void buildMayMakeEveryCallItMakes() {
+		String template = Operations.template();
+		int start = template.indexOf("\n  BuildRole:");
+		String role = template.substring(start, template.indexOf("\n  Deploy:", start));
+		for (String action : List.of("cloudformation:DescribeStacks", "cloudformation:GetTemplate",
+				"cloudformation:DescribeStackEvents", "cloudformation:DescribeChangeSet",
+				"cloudformation:CreateChangeSet", "cloudformation:ExecuteChangeSet", "cloudformation:DeleteChangeSet",
+				"cloudformation:DeleteStack", "s3:PutObject", "s3:GetObject", "s3:ListBucket", "s3:PutBucketCORS",
+				"s3:AbortMultipartUpload", "ssm:GetParameter", "ssm:PutParameter", "ssm:GetParametersByPath",
+				"ssm:DeleteParameter", "cognito-idp:SetUserPoolMfaConfig", "cognito-idp:DescribeUserPoolClient",
+				"cognito-idp:DescribeIdentityProvider", "cognito-idp:UpdateIdentityProvider",
+				"cognito-idp:ListUsersInGroup", "ses:GetEmailIdentity", "ses:CreateEmailIdentity",
+				"ses:PutAccountSuppressionAttributes", "dsql:DbConnectAdmin")) {
+			assertTrue(java.util.regex.Pattern.compile("[\\s\\[]" + action + "[\\s,\\]]").matcher(role).find(),
+					action + " is not allowed");
+		}
+	}
+
+	@UsesAwsEmulatorTest
+	public void olderIsUpgraded(@TempDir Path directory) throws Exception {
+		String application = "operations-older";
+		List<String> progress = new ArrayList<>();
+		Deployer deployer = new Deployer(new Deployer.Configuration(directory, application, Region.US_EAST_1,
+				DeployerTest.emulatorAccess(emulator)).progress(progress::add)
+				.timing(Duration.ofMillis(100), Duration.ofMinutes(2)));
+
+		// As made before the build could read what is deployed
+		String older = Operations.template()
+				.replace("    Value: \"" + Operations.VERSION + "\"\n",
+						"    Value: \"" + (Operations.VERSION - 1) + "\"\n")
+				.replace("                  - cloudformation:GetTemplate\n", "");
+		try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder());
+				IamClient iam = emulator.client(IamClient.builder());
+				CodeCommitClient codeCommit = emulator.client(CodeCommitClient.builder())) {
+			cloudFormation.createStack((request) -> request.stackName(application + "-operations").templateBody(older)
+					.capabilities(software.amazon.awssdk.services.cloudformation.model.Capability.CAPABILITY_NAMED_IAM)
+					.parameters(
+							software.amazon.awssdk.services.cloudformation.model.Parameter.builder()
+									.parameterKey("Application").parameterValue(application).build(),
+							software.amazon.awssdk.services.cloudformation.model.Parameter.builder()
+									.parameterKey("ImageRepository").parameterValue(IMAGES).build(),
+							software.amazon.awssdk.services.cloudformation.model.Parameter.builder()
+									.parameterKey("DeployImage").parameterValue(IMAGES + ":1.0.0").build()));
+			cloudFormation.waiter()
+					.waitUntilStackCreateComplete((request) -> request.stackName(application + "-operations"));
+			try {
+				assertEquals(Operations.Status.older, deployer.operationsStatus());
+				String role = cloudFormation
+						.describeStackResource((request) -> request.stackName(application + "-operations")
+								.logicalResourceId("BuildRole"))
+						.stackResourceDetail().physicalResourceId();
+				deployer.ensureOperations("1.0.0", IMAGES);
+				assertTrue(progress.contains("Updating " + application + "-operations"), progress.toString());
+				assertEquals(Operations.Status.current, deployer.operationsStatus());
+				assertTrue(iam.getRolePolicy((request) -> request.roleName(role).policyName("build")).policyDocument()
+						.contains("GetTemplate"), "The same role, now allowed");
+			} finally {
+				cloudFormation.deleteStack((request) -> request.stackName(application + "-operations"));
+				Thread.sleep(2000);
+				codeCommit.deleteRepository((request) -> request.repositoryName(application));
 			}
 		}
 	}
