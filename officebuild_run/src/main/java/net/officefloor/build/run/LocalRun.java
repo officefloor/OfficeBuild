@@ -21,6 +21,7 @@ import net.officefloor.build.deployer.Deployer;
 import net.officefloor.cloud.awsemulator.AwsEmulator;
 import net.officefloor.cloud.awsemulator.lambda.FunctionInvoker;
 import net.officefloor.cloud.awsemulator.lambda.LocalFunctionUrl;
+import net.officefloor.cloud.cloudformation.LocalMessages;
 import net.officefloor.cloud.cloudformation.SessionLookupType;
 import net.officefloor.cloud.database.DatabaseConnect;
 import net.officefloor.cloud.database.DsqlDeployment;
@@ -396,7 +397,9 @@ public class LocalRun implements AutoCloseable {
 	/**
 	 * File describing the last run of the application, so others find it: its
 	 * <code>address</code>, <code>logGroup</code>, <code>emulatorPort</code>,
-	 * and <code>signIns</code>, the paths where a seed user signs in.
+	 * <code>signIns</code>, the paths where a seed user signs in, and
+	 * <code>messages</code>, the path listing the messages it sent people, only
+	 * when it can send any.
 	 * Kept once it stops, as the emulator keeps its log group, so what the
 	 * person did can be asked while the application is stopped, such as while
 	 * it is changed.
@@ -589,6 +592,10 @@ public class LocalRun implements AutoCloseable {
 				standIn.getRoutes().forEach(url::route);
 				standInEnvironment.putAll(standIn.getEnvironment());
 			}
+			LocalMessages messages = new LocalMessages(this.standIns);
+			if (messages.isCaught()) {
+				url.route(LocalMessages.PATH, messages);
+			}
 			this.url = new LocalFunctionUrl(url);
 
 			Path runner = FunctionProcess.writeRunner(config.work.resolve("runner"));
@@ -627,6 +634,9 @@ public class LocalRun implements AutoCloseable {
 				running.put("logGroup", described.getLogGroup());
 			}
 			running.put("signIns", deployed.getSignIns());
+			if (messages.isCaught()) {
+				running.put("messages", LocalMessages.LIST);
+			}
 			Files.writeString(config.work.resolve(RUN_FILE),
 					new tools.jackson.databind.ObjectMapper().writeValueAsString(running));
 		} catch (Exception ex) {

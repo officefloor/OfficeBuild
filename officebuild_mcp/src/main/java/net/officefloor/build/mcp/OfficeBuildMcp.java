@@ -549,6 +549,15 @@ public class OfficeBuildMcp {
 						(arguments, asker, progress, exchange) -> tools.usage(string(arguments.get("query")),
 								(arguments.get("days") instanceof Number) ? ((Number) arguments.get("days")).intValue()
 										: null)),
+				tool(json, "messages", "Messages the application sent",
+						"Reads the messages, such as emails, the application running locally sent people, to check one was sent"
+								+ " and says what it should. They are caught on this computer, so nobody received them, and clear"
+								+ " when it is run again. Lists them newest first, each with its id, kind, who it is to, subject and"
+								+ " when sent. Give an id to read that one whole, with its text and html. The person sees them by"
+								+ " pressing Show messages in Office Assistant. Gives a fixed status: read, sends_none when no component"
+								+ " of the application sends messages, unknown_message, not_running or failed.",
+						"{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"description\":\"Id of the message to read whole. All are listed when not given\"}}}",
+						(arguments, asker, progress, exchange) -> tools.messages(string(arguments.get("id")))),
 				tool(json, "costs", "The account's running costs",
 						"Gives what the application's AWS account costs to run, as last read, never asking AWS, so causing no charge."
 								+ " billing_page means the account is from AWS's new sign up, whose costs only the person sees,"

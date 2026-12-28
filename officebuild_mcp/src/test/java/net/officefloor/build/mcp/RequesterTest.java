@@ -139,6 +139,39 @@ public class RequesterTest {
 	}
 
 	@Test
+	public void readsMessages() throws Exception {
+		assertEquals("not_running", this.requester.readMessages(null).details().get("status"));
+		this.requester.started(this.address, null);
+		assertEquals("sends_none", this.requester.readMessages(null).details().get("status"));
+
+		// As OfficeCloud lists them
+		this.server.createContext("/.local/messages/list.json", (exchange) -> send(exchange, 200,
+				"{\"messages\":[{\"id\":\"ses-2\",\"kind\":\"email\",\"to\":\"ada@example.com\",\"subject\":\"Receipt\","
+						+ "\"sent\":1766880000000,\"text\":\"Thank you\",\"html\":\"<b>Thank you</b>\"},"
+						+ "{\"id\":\"cognito-1\",\"kind\":\"email\",\"to\":\"bob@example.com\",\"sent\":1766870000000,"
+						+ "\"text\":\"Code: 123\"}]}"));
+		this.requester.messages("/.local/messages/list.json");
+
+		// Listed without what they say
+		Requester.Answer list = this.requester.readMessages(null);
+		assertTrue(list.isAnswered());
+		assertEquals("read", list.details().get("status"));
+		assertEquals(2, list.details().get("sent"));
+		assertTrue(list.message().contains("ada@example.com") && list.message().contains("2025-12-28T00:00:00Z"),
+				list.message());
+		assertFalse(list.message().contains("Thank you") || list.message().contains("123"), list.message());
+
+		// One read whole
+		Requester.Answer one = this.requester.readMessages("ses-2");
+		assertTrue(one.message().contains("<b>Thank you</b>") && !one.message().contains("bob"), one.message());
+		assertEquals("unknown_message", this.requester.readMessages("other").details().get("status"));
+
+		// Gone once stopped
+		this.requester.stopped();
+		assertEquals("not_running", this.requester.readMessages(null).details().get("status"));
+	}
+
+	@Test
 	public void onlyWhileRunning() {
 		Requester.Answer answer = this.requester.request(this.project, "GET", "/api/me", null, null, "signed_out");
 		assertFalse(answer.isAnswered());

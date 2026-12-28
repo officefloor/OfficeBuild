@@ -759,6 +759,22 @@ public class OfficeBuildTools {
 	}
 
 	/**
+	 * Reads the messages the application running locally sent people, caught
+	 * on this computer.
+	 *
+	 * @param id Id of the message to read whole, or <code>null</code> to list
+	 *           them.
+	 * @return {@link Outcome}.
+	 */
+	public Outcome messages(String id) {
+		if (!this.isRunning()) {
+			this.requester.stopped();
+		}
+		Requester.Answer answer = this.requester.readMessages(id);
+		return new Outcome(answer.isAnswered(), answer.message(), answer.details());
+	}
+
+	/**
 	 * Stops the application running locally.
 	 *
 	 * @return {@link Outcome}.

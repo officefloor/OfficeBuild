@@ -31,6 +31,7 @@ import net.officefloor.cloud.cloudformation.AfterDeploymentContext;
 import net.officefloor.cloud.cloudformation.CloudFormationTemplate;
 import net.officefloor.cloud.cloudformation.ComponentDefinition;
 import net.officefloor.cloud.cloudformation.FrontDoor;
+import net.officefloor.cloud.cloudformation.LocalMessage;
 import net.officefloor.cloud.cloudformation.LocalStandInType;
 import net.officefloor.cloud.cloudformation.SeedType;
 import net.officefloor.cloud.cloudformation.SessionLookupType;
@@ -139,6 +140,12 @@ public class LocalRunTest {
 				@Override
 				public Map<String, String> getEnvironment() {
 					return Map.of("TEST_STAND_IN", origin + "/.local/test/");
+				}
+
+				@Override
+				public Optional<java.util.function.Supplier<List<LocalMessage>>> getMessages() {
+					return Optional.of(() -> List.of(new LocalMessage("1", LocalMessage.EMAIL, "ada@example.com", null,
+							"Hello", 1000, "Caught", null)));
 				}
 
 				@Override
@@ -258,6 +265,10 @@ public class LocalRunTest {
 			assertTrue(lines.stream().anyMatch((line) -> line.startsWith("Opened with table run-test")),
 					lines.toString());
 
+			// Messages its stand ins catch, listed on its origin
+			assertEquals("{\"messages\":[{\"id\":\"1\",\"kind\":\"email\",\"to\":\"ada@example.com\",\"subject\":\"Hello\","
+					+ "\"sent\":1000,\"text\":\"Caught\"}]}", get(run, "/.local/messages/list.json"));
+
 			// Usage kept beside the prompt tried, naming it, and in the log group
 			get(run, "/api/alive");
 			String kept = Files.readString(directory.resolve("changes/change-2/0003.usage.jsonl"));
@@ -279,6 +290,7 @@ public class LocalRunTest {
 			// Describes itself for others
 			String described = Files.readString(directory.resolve("work").resolve(LocalRun.RUN_FILE));
 			assertTrue(described.contains("\"logGroup\":\"/aws/lambda/run-test-app\""), described);
+			assertTrue(described.contains("\"messages\":\"/.local/messages/list.json\""), described);
 			assertTrue(Files.readString(directory.resolve("work").resolve(LocalRun.CERTIFICATE_FILE))
 					.startsWith("-----BEGIN CERTIFICATE-----"));
 		}
