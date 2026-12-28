@@ -1,0 +1,64 @@
+# The role the release job of OfficeBuild on GitHub takes to publish the release
+# pipeline's build image to Amazon ECR Public, with no key stored. Made once, by
+# hand, in any region, as a role is of the whole account. The repository is made by
+# itself, as ECR Public is only in us-east-1, where an account from AWS's new sign
+# up may not use CloudFormation. See Publishing the build image in docs/design.md.
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Publishes OfficeBuild's build image to Amazon ECR Public, from its release job
+
+Parameters:
+  Subject:
+    Type: String
+    Description: Who GitHub says the job is, OfficeBuild's main branch, by the numbers GitHub gives the organisation and repository
+    Default: repo:officefloor@52631816/OfficeBuild@1480829917:ref:refs/heads/main
+  GitHubProvider:
+    Type: String
+    Description: The ARN of GitHub's identity provider when the account has one already. Empty makes it
+    Default: ""
+
+Conditions:
+  MakeProvider: !Equals [!Ref GitHubProvider, ""]
+
+Resources:
+  Provider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: MakeProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  Publisher:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Publishes the build image, taken only by OfficeBuild's release job on GitHub
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Federated: !If [MakeProvider, !GetAtt Provider.Arn, !Ref GitHubProvider] }
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Ref Subject
+      Policies:
+        - PolicyName: publish
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [ecr-public:GetAuthorizationToken, sts:GetServiceBearerToken]
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - ecr-public:BatchCheckLayerAvailability
+                  - ecr-public:InitiateLayerUpload
+                  - ecr-public:UploadLayerPart
+                  - ecr-public:CompleteLayerUpload
+                  - ecr-public:PutImage
+                Resource: !Sub "arn:${AWS::Partition}:ecr-public::${AWS::AccountId}:repository/officebuild"
+
+Outputs:
+  Role:
+    Description: The value of the variable BUILD_IMAGE_ROLE of the GitHub repository officefloor/OfficeBuild
+    Value: !GetAtt Publisher.Arn

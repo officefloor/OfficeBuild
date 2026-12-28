@@ -40,20 +40,22 @@ RUN case "${TARGETARCH:-amd64}" in \
  && npm install --global "pnpm@${PNPM_VERSION}" \
  && npm cache clean --force
 
-# The platform built on this computer, until it is published in step 17. Empty after
+# The platform built on this computer, for a SNAPSHOT. Empty for a released version
 COPY m2/ /root/.m2/repository/
 
 # Fills Maven's repository and pnpm's store by building the template's application once.
 # The deploy is run only to fetch its plugin's own dependencies, so fails without AWS
 COPY app/ /tmp/app/
 ARG LOCAL_REGISTRY=
+# The version of the platform, as the template names the one it was last tested with
+ARG OFFICEBUILD_VERSION
 RUN cd /tmp/app \
  && mkdir -p /root/.config/pnpm \
  && if [ -n "${LOCAL_REGISTRY}" ]; then \
       printf 'registries:\n  "@officefloor": %s\nminimumReleaseAgeExclude:\n  - "@officefloor/*"\n' "${LOCAL_REGISTRY}" > /root/.config/pnpm/config.yaml; \
     fi \
- && mvn -B install -DskipTests \
- && (mvn -B -pl app net.officefloor.build:officebuild-maven-plugin:deploy > /tmp/resolve.log 2>&1 || true) \
+ && mvn -B "-Dofficebuild-version=${OFFICEBUILD_VERSION}" install -DskipTests \
+ && (mvn -B "-Dofficebuild-version=${OFFICEBUILD_VERSION}" -pl app net.officefloor.build:officebuild-maven-plugin:deploy > /tmp/resolve.log 2>&1 || true) \
  && tail -5 /tmp/resolve.log \
  && rm -f /root/.config/pnpm/config.yaml \
  && cd / && rm -rf /tmp/app /tmp/resolve.log

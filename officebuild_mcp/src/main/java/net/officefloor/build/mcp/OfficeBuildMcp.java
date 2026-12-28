@@ -312,7 +312,8 @@ public class OfficeBuildMcp {
 						+ " that user's session. To attack the sign in itself, send to it as signed_out, with the names"
 						+ " and passwords in seed/users. Each request the application answers is recorded with who made"
 						+ " it. A body is sent with its SHA 256 in x-amz-content-sha256, as the application needs,"
-						+ " unless you give that header yourself. Gives a fixed status: answered with the answer's code,"
+						+ " unless you give that header yourself. A DELETE with a body is refused with 403 before it"
+						+ " reaches the endpoint, as on AWS, so attack a DELETE without one. Gives a fixed status: answered with the answer's code,"
 						+ " headers and body, the values of cookies it sets kept for you, or not_running, not_allowed,"
 						+ " unknown_user, no_sign_in, not_signed_in or failed, with a message.",
 				"{\"type\":\"object\",\"required\":[\"path\",\"as\"],\"properties\":{"
