@@ -115,7 +115,7 @@ class LocalStack {
 	 */
 	@SuppressWarnings("unchecked")
 	LocalStack(String key, String templateBody, List<String> notRunLocally) throws IllegalStateException {
-		Map<String, Object> template = mapper.readValue(templateBody, Map.class);
+		Map<String, Object> template = withoutUnsupported(mapper.readValue(templateBody, Map.class));
 		Map<String, Object> resources = (Map<String, Object>) template.getOrDefault("Resources", Map.of());
 		Set<String> leftOut = new LinkedHashSet<>(notRunLocally);
 		leftOut.retainAll(resources.keySet());
@@ -243,6 +243,98 @@ class LocalStack {
 		}
 		this.parameters = Set.copyOf(parameters.keySet());
 		this.templateBody = mapper.writeValueAsString(local);
+	}
+
+	/**
+	 * <p>
+	 * Resource types AWS Emulator's CloudFormation does not have, left out on
+	 * the emulator, as what stands in for each locally is reached by other
+	 * means.
+	 * <p>
+	 * A DSQL cluster is stood in for by PostgreSQL, as the emulator's DSQL can
+	 * not yet run what JPA sends, so only its identifier and ARN are read, such
+	 * as by the function's settings and role.
+	 */
+	static final Set<String> NOT_ON_EMULATOR = Set.of("AWS::DSQL::Cluster");
+
+	/**
+	 * Takes out the resources of the types AWS Emulator lacks, putting a fixed
+	 * local value where the template refers to each.
+	 *
+	 * @param template Template.
+	 * @return Template without them.
+	 */
+	@SuppressWarnings("unchecked")
+	static Map<String, Object> withoutUnsupported(Map<String, Object> template) {
+		Map<String, Object> resources = (Map<String, Object>) template.getOrDefault("Resources", Map.of());
+		Set<String> unsupported = new LinkedHashSet<>();
+		for (Map.Entry<String, Object> resource : resources.entrySet()) {
+			if (NOT_ON_EMULATOR.contains(String.valueOf(((Map<String, Object>) resource.getValue()).get("Type")))) {
+				unsupported.add(resource.getKey());
+			}
+		}
+		if (unsupported.isEmpty()) {
+			return template;
+		}
+		Map<String, Object> local = new LinkedHashMap<>(template);
+		Map<String, Object> kept = new LinkedHashMap<>(resources);
+		kept.keySet().removeAll(unsupported);
+		local.put("Resources", kept);
+		return (Map<String, Object>) standIn(local, unsupported);
+	}
+
+	/**
+	 * Puts a fixed local value in place of each reference to a resource left
+	 * out.
+	 */
+	@SuppressWarnings("unchecked")
+	private static Object standIn(Object value, Set<String> unsupported) {
+		if (value instanceof Map) {
+			Map<String, Object> map = (Map<String, Object>) value;
+			if (map.size() == 1) {
+				Object ref = map.get("Ref");
+				if ((ref != null) && unsupported.contains(String.valueOf(ref))) {
+					return "local-" + ref;
+				}
+				Object target = map.get("Fn::GetAtt");
+				if (target != null) {
+					List<Object> parts = (target instanceof List) ? (List<Object>) target
+							: List.of((Object[]) String.valueOf(target).split("\\.", 2));
+					String id = String.valueOf(parts.get(0));
+					if (unsupported.contains(id)) {
+						String attribute = (parts.size() > 1) ? String.valueOf(parts.get(1)) : "";
+						return attribute.endsWith("Arn")
+								? Map.of("Fn::Sub", "arn:aws:dsql:${AWS::Region}:${AWS::AccountId}:cluster/local-" + id)
+								: "local-" + id;
+					}
+				}
+			}
+			Map<String, Object> copy = new LinkedHashMap<>();
+			for (Map.Entry<String, Object> entry : map.entrySet()) {
+				if ("DependsOn".equals(entry.getKey())) {
+					Object dependsOn = entry.getValue();
+					if (dependsOn instanceof List) {
+						List<Object> remaining = new ArrayList<>((List<Object>) dependsOn);
+						remaining.removeIf((item) -> unsupported.contains(String.valueOf(item)));
+						if (!remaining.isEmpty()) {
+							copy.put(entry.getKey(), remaining);
+						}
+					} else if (!unsupported.contains(String.valueOf(dependsOn))) {
+						copy.put(entry.getKey(), dependsOn);
+					}
+				} else {
+					copy.put(entry.getKey(), standIn(entry.getValue(), unsupported));
+				}
+			}
+			return copy;
+		} else if (value instanceof List) {
+			List<Object> copy = new ArrayList<>();
+			for (Object item : (List<Object>) value) {
+				copy.add(standIn(item, unsupported));
+			}
+			return copy;
+		}
+		return value;
 	}
 
 	/**

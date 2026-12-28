@@ -4,11 +4,14 @@
 # public.ecr.aws/officefloor/officebuild:<version>, filled by building the template's
 # application at that version. See The operations stack in docs/design.md.
 #
-# Until the platform is published, in step 17 of Building it in OfficeAssistant's
-# docs/lifecycle.md, it takes the platform from the local Maven repository and
-# @officefloor packages from the local registry. Install OfficeBuild and the
-# template first, and set OFFICEBUILD_NPM_REGISTRY for another registry, and
-# OFFICEBUILD_M2 for another Maven repository, as CI's.
+# A SNAPSHOT takes the platform from the local Maven repository and @officefloor
+# packages from the local registry. Install OfficeBuild and the template first,
+# and set OFFICEBUILD_NPM_REGISTRY for another registry, and OFFICEBUILD_M2 for
+# another Maven repository, as CI's.
+#
+# A released version, given in OFFICEBUILD_VERSION by the release job, takes only
+# the template's zip from the local Maven repository, and all else from Maven
+# Central and npm, as people's applications do.
 # Uses Docker, or Podman when Docker is not installed. Set CONTAINER_ENGINE to choose.
 
 set -euo pipefail
@@ -26,11 +29,15 @@ if [[ -z "$ENGINE" ]]; then
 	fi
 fi
 
-VERSION="$(sed -n 's|.*<revision>\(.*\)</revision>.*|\1|p' ../platform/pom.xml | head -1)"
+property() {
+	sed -n "s|.*<$1>\(.*\)</$1>.*|\1|p" ../platform/pom.xml | head -1
+}
+VERSION="${OFFICEBUILD_VERSION:-$(property revision)}"
+TEMPLATE_VERSION="$(property template-version)"
 M2="${OFFICEBUILD_M2:-${HOME}/.m2/repository}"
-TEMPLATE="$M2/net/officefloor/build/template/$VERSION/template-$VERSION.zip"
+TEMPLATE="$M2/net/officefloor/build/template/$TEMPLATE_VERSION/template-$TEMPLATE_VERSION.zip"
 if [[ ! -f "$TEMPLATE" ]]; then
-	echo "No template $VERSION in $M2. Install it with: mvn -f ~/OfficeTemplate/release/pom.xml install" >&2
+	echo "No template $TEMPLATE_VERSION in $M2. Install it with: mvn -f ~/OfficeTemplate/release/pom.xml install" >&2
 	exit 1
 fi
 
@@ -42,11 +49,13 @@ cp Dockerfile "$CONTEXT/"
 unzip -q "$TEMPLATE" -d "$CONTEXT/app"
 REGISTRY=""
 if [[ "$VERSION" == *-SNAPSHOT ]]; then
-	# Only what is built on this computer: OfficeBuild, OfficeCloud, and the
-	# version of OfficeFloor OfficeCloud names, without its tutorials
+	# Only what is built on this computer: OfficeBuild, OfficeCloud,
+	# OfficeAuthentication, and the version of OfficeFloor OfficeCloud names,
+	# without its tutorials
 	mkdir -p "$CONTEXT/m2/net/officefloor"
-	cp -r "$M2/net/officefloor/build" "$M2/net/officefloor/cloud" "$CONTEXT/m2/net/officefloor/"
-	CLOUD="$(sed -n 's|.*<officecloud-version>\(.*\)</officecloud-version>.*|\1|p' ../platform/pom.xml | head -1)"
+	cp -r "$M2/net/officefloor/build" "$M2/net/officefloor/cloud" "$M2/net/officefloor/authentication" \
+		"$CONTEXT/m2/net/officefloor/"
+	CLOUD="$(property officecloud-version)"
 	OFFICEFLOOR="$(sed -n 's|.*<officefloor-version>\(.*\)</officefloor-version>.*|\1|p' \
 		"$M2/net/officefloor/cloud/bom/$CLOUD/bom-$CLOUD.pom" | head -1)"
 	if [[ -z "$OFFICEFLOOR" ]]; then
@@ -54,7 +63,7 @@ if [[ "$VERSION" == *-SNAPSHOT ]]; then
 		exit 1
 	fi
 	(cd "$M2" && find net/officefloor -path net/officefloor/build -prune -o -path net/officefloor/cloud -prune \
-		-o -path net/officefloor/tutorial -prune -o -type d -name "$OFFICEFLOOR" -print) \
+		-o -path net/officefloor/authentication -prune -o -path net/officefloor/tutorial -prune -o -type d -name "$OFFICEFLOOR" -print) \
 		| while read -r folder; do
 			mkdir -p "$CONTEXT/m2/$(dirname "$folder")"
 			cp -r "$M2/$folder" "$CONTEXT/m2/$folder"
@@ -68,6 +77,7 @@ if [[ "$VERSION" == *-SNAPSHOT ]]; then
 fi
 
 IMAGE="public.ecr.aws/officefloor/officebuild:$VERSION"
-"$ENGINE" build --network host --build-arg "LOCAL_REGISTRY=$REGISTRY" --tag "$IMAGE" "$CONTEXT"
+"$ENGINE" build --network host --build-arg "LOCAL_REGISTRY=$REGISTRY" \
+	--build-arg "OFFICEBUILD_VERSION=$VERSION" --tag "$IMAGE" "$CONTEXT"
 echo
 echo "Built $IMAGE"

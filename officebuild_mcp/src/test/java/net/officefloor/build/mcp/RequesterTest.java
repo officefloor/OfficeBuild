@@ -71,6 +71,31 @@ public class RequesterTest {
 				} else {
 					send(exchange, 401, "{\"error\":\"refused\"}");
 				}
+			} else if (path.equals("/.local/seed")) {
+				// A stand in for a provider: the seed user is checked, then sent on
+				// through the application's own sign in, and back to it
+				if (new String(body, StandardCharsets.UTF_8).contains("\"try-it-locally\"")) {
+					exchange.getResponseHeaders().add("Set-Cookie", "seeded=alice; Path=/.local/");
+					redirect(exchange, "/api/auth/login/provider");
+				} else {
+					send(exchange, 401, "");
+				}
+			} else if (path.equals("/api/auth/login/provider")) {
+				exchange.getResponseHeaders().add("Set-Cookie", "flow=started; Path=/");
+				redirect(exchange, this.address + "/.local/authorize");
+			} else if (path.equals("/.local/authorize")) {
+				exchange.getResponseHeaders().add("Set-Cookie", "seeded=; Max-Age=0; Path=/.local/");
+				redirect(exchange, (cookie != null) && cookie.contains("seeded=alice") ? "/api/auth/callback?code=1"
+						: "/api/auth/callback?error=refused");
+			} else if (path.equals("/api/auth/callback")) {
+				if ((cookie != null) && cookie.contains("flow=started") && exchange.getRequestURI().toString().contains("code=1")) {
+					exchange.getResponseHeaders().add("Set-Cookie",
+							"__Host-officecloud_session=secret-of-alice; HttpOnly; Secure; Path=/");
+				}
+				send(exchange, 200, "Signed in");
+			} else if (path.equals("/.local/elsewhere")) {
+				exchange.getResponseHeaders().add("Set-Cookie", "seeded=alice; Path=/.local/");
+				redirect(exchange, "https://provider.example.com/authorize");
 			} else if (path.equals("/api/auth/logout")) {
 				exchange.getResponseHeaders().add("Set-Cookie",
 						"__Host-officecloud_session=x; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/");
@@ -103,9 +128,47 @@ public class RequesterTest {
 		exchange.close();
 	}
 
+	private static void redirect(HttpExchange exchange, String location) throws java.io.IOException {
+		exchange.getResponseHeaders().add("Location", location);
+		send(exchange, 303, "");
+	}
+
 	private void started() throws Exception {
 		this.requester.started(this.address, null);
 		this.requester.signIns(List.of("/api/auth/login"));
+	}
+
+	@Test
+	public void readsMessages() throws Exception {
+		assertEquals("not_running", this.requester.readMessages(null).details().get("status"));
+		this.requester.started(this.address, null);
+		assertEquals("sends_none", this.requester.readMessages(null).details().get("status"));
+
+		// As OfficeCloud lists them
+		this.server.createContext("/.local/messages/list.json", (exchange) -> send(exchange, 200,
+				"{\"messages\":[{\"id\":\"ses-2\",\"kind\":\"email\",\"to\":\"ada@example.com\",\"subject\":\"Receipt\","
+						+ "\"sent\":1766880000000,\"text\":\"Thank you\",\"html\":\"<b>Thank you</b>\"},"
+						+ "{\"id\":\"cognito-1\",\"kind\":\"email\",\"to\":\"bob@example.com\",\"sent\":1766870000000,"
+						+ "\"text\":\"Code: 123\"}]}"));
+		this.requester.messages("/.local/messages/list.json");
+
+		// Listed without what they say
+		Requester.Answer list = this.requester.readMessages(null);
+		assertTrue(list.isAnswered());
+		assertEquals("read", list.details().get("status"));
+		assertEquals(2, list.details().get("sent"));
+		assertTrue(list.message().contains("ada@example.com") && list.message().contains("2025-12-28T00:00:00Z"),
+				list.message());
+		assertFalse(list.message().contains("Thank you") || list.message().contains("123"), list.message());
+
+		// One read whole
+		Requester.Answer one = this.requester.readMessages("ses-2");
+		assertTrue(one.message().contains("<b>Thank you</b>") && !one.message().contains("bob"), one.message());
+		assertEquals("unknown_message", this.requester.readMessages("other").details().get("status"));
+
+		// Gone once stopped
+		this.requester.stopped();
+		assertEquals("not_running", this.requester.readMessages(null).details().get("status"));
 	}
 
 	@Test
@@ -147,6 +210,28 @@ public class RequesterTest {
 		// Signed out is still signed out
 		assertEquals(401, this.requester.request(this.project, "GET", "/api/me", null, null, "signed_out").details()
 				.get("code"));
+	}
+
+	@Test
+	public void signsInThroughTheApplicationsOwnAddresses() throws Exception {
+		this.started();
+		this.requester.signIns(List.of("/.local/seed"));
+		Requester.Answer answer = this.requester.request(this.project, "GET", "/api/me", null, null, "alice");
+		assertEquals(200, answer.details().get("code"));
+		assertEquals(List.of("/.local/seed", "/api/auth/login/provider", "/.local/authorize", "/api/auth/callback?code=1",
+				"/api/me"), this.answered.stream().map((request) -> request.get(1)).toList());
+		assertEquals("POST", this.answered.get(0).get(0));
+		assertEquals("GET", this.answered.get(1).get(0));
+	}
+
+	@Test
+	public void neverSignsInElsewhere() throws Exception {
+		this.started();
+		this.requester.signIns(List.of("/.local/elsewhere"));
+		Requester.Answer answer = this.requester.request(this.project, "GET", "/api/me", null, null, "alice");
+		assertFalse(answer.isAnswered());
+		assertEquals("not_signed_in", answer.details().get("status"));
+		assertEquals(List.of("/.local/elsewhere"), this.answered.stream().map((request) -> request.get(1)).toList());
 	}
 
 	@Test

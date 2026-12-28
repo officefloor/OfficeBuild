@@ -63,6 +63,20 @@ public class OfficeBuildTools {
 			"Tests are skipped", "BUILD ", "Compiling ", "Recompiling ", "Changes detected");
 
 	/**
+	 * Where Maven puts the database's migrations it builds, in the module that
+	 * deploys. Maven copies each migration there but never removes one taken
+	 * away, so it is emptied before each build, else a migration removed would
+	 * still be run, checked and deployed.
+	 */
+	static final String BUILT_MIGRATIONS = "target/classes/db/migration";
+
+	/**
+	 * Maven's phases that build the migrations.
+	 */
+	private static final List<String> BUILDING = List.of("process-resources", "compile", "test", "package", "verify",
+			"install");
+
+	/**
 	 * Maven's summary of each module, and its build order.
 	 */
 	private static final Pattern SUMMARY = Pattern.compile(".*(\\.{3,} (SUCCESS|FAILURE|SKIPPED).*|\\[(pom|jar)\\]\\s*)");
@@ -88,6 +102,12 @@ public class OfficeBuildTools {
 	static final String PUSH_ANSWER = "OFFICEBUILD_PUSH ";
 
 	/**
+	 * Start of the answer's line of <code>officebuild:destroy</code>, as
+	 * <code>DestroyMojo.ANSWER_LINE</code>.
+	 */
+	static final String DESTROY_ANSWER = "OFFICEBUILD_DESTROY ";
+
+	/**
 	 * Start of the line answering the operations stack and its pipeline's run.
 	 */
 	static final String OPERATIONS_ANSWER = "OFFICEBUILD_OPERATIONS ";
@@ -108,11 +128,23 @@ public class OfficeBuildTools {
 	static final String INVESTIGATE_ANSWER = "OFFICEBUILD_INVESTIGATE ";
 
 	/**
+	 * Start of the line <code>officebuild:costs</code> answers.
+	 */
+	static final String COSTS_ANSWER = "OFFICEBUILD_COSTS ";
+
+	/**
 	 * Start of the answer's line of <code>officebuild:catalogue</code> and
 	 * <code>officebuild:add</code>, as
 	 * <code>AbstractCatalogueMojo.ANSWER_LINE</code>.
 	 */
 	static final String CATALOGUE_ANSWER = "OFFICEBUILD_CATALOGUE ";
+
+	/**
+	 * Start of the answer's line of the goals running a component's plug in,
+	 * such as <code>officebuild:install</code>, as
+	 * <code>AbstractComponentMojo.ANSWER_LINE</code>.
+	 */
+	static final String COMPONENT_ANSWER = "OFFICEBUILD_COMPONENT ";
 
 	/**
 	 * Start of the line answering how much of the change the tests ran, as
@@ -294,6 +326,20 @@ public class OfficeBuildTools {
 	 */
 	private volatile boolean withoutAws = false;
 
+	/**
+	 * File keeping the costs <code>officebuild:costs</code> read, or
+	 * <code>null</code> if none is kept.
+	 */
+	private volatile Path costsFile = null;
+
+	/**
+	 * File keeping the migrations applied to the database that is live, as
+	 * read from AWS as the release started, or <code>null</code> while
+	 * prototyping, when they are read from <code>live.json</code> on
+	 * <code>main</code>.
+	 */
+	private volatile Path historyFile = null;
+
 	private final Path folder;
 
 	private final Maven maven;
@@ -342,6 +388,12 @@ public class OfficeBuildTools {
 	 * starts nothing.
 	 */
 	private final Object starting = new Object();
+
+	/**
+	 * Which of {@link #runs} is building or starting the application, or 0 when
+	 * none is, so a build stops it rather than taking away what it starts from.
+	 */
+	private final java.util.concurrent.atomic.AtomicLong beingRun = new java.util.concurrent.atomic.AtomicLong();
 
 	/**
 	 * Instantiate.
@@ -435,8 +487,8 @@ public class OfficeBuildTools {
 	}
 
 	/**
-	 * Leaves out the tools that reach AWS, <code>deploy</code>,
-	 * <code>destroy</code> and <code>add_user</code>, as when OfficeAssistant
+	 * Leaves out the tools that reach AWS, <code>deploy</code> and
+	 * <code>add_user</code>, as when OfficeAssistant
 	 * serves the AI. OfficeAssistant then deploys itself, as the person
 	 * presses, with the person's AWS session, which the AI never uses.
 	 *
@@ -455,6 +507,33 @@ public class OfficeBuildTools {
 	 */
 	public boolean isWithoutAws() {
 		return this.withoutAws;
+	}
+
+	/**
+	 * Reads the costs from the file <code>officebuild:costs</code> keeps them
+	 * in, so <code>costs</code> never asks AWS, and can cause no charge.
+	 *
+	 * @param costsFile File keeping the costs, or <code>null</code> if none is
+	 *                  kept.
+	 * @return <code>this</code>.
+	 */
+	public OfficeBuildTools costsFile(Path costsFile) {
+		this.costsFile = costsFile;
+		return this;
+	}
+
+	/**
+	 * Reads the migrations that are live from the file OfficeAssistant keeps
+	 * them in as it reads them from AWS while releasing, in place of
+	 * <code>live.json</code> on <code>main</code>.
+	 *
+	 * @param historyFile File keeping the migrations read from AWS, or
+	 *                    <code>null</code> while prototyping.
+	 * @return <code>this</code>.
+	 */
+	public OfficeBuildTools historyFile(Path historyFile) {
+		this.historyFile = historyFile;
+		return this;
 	}
 
 	/**
@@ -479,15 +558,20 @@ public class OfficeBuildTools {
 	public Outcome build(boolean isTests, Map<String, String> properties, Consumer<String> progress)
 			throws Exception {
 		Project project = Project.find(this.folder);
-		this.stopToBuild(progress);
 		List<String> arguments = new ArrayList<>(List.of("-B", "install"));
 		boolean isTestsRun = isTests && !this.prototyping;
 		if (!isTestsRun) {
 			arguments.add("-DskipTests");
 		}
 		arguments.addAll(properties(properties));
-		Run run = isTestsRun ? this.runTests(project, arguments, Map.of(), progress)
-				: this.run(project, arguments, Map.of(), progress);
+		Run run;
+		this.lockToBuild(progress);
+		try {
+			run = isTestsRun ? this.runTests(project, arguments, Map.of(), progress)
+					: this.run(project, arguments, Map.of(), progress);
+		} finally {
+			this.building.unlock();
+		}
 		return run.isSuccess()
 				? new Outcome(true, "Built " + project.getApplication() + (isTestsRun ? ", with its tests passing" : ""),
 						Map.of())
@@ -521,20 +605,44 @@ public class OfficeBuildTools {
 	 */
 	public Outcome run(String change, String prompt, String startedFrom, Map<String, String> properties,
 			Consumer<String> progress) throws Exception {
+		long number;
 		this.stop();
-		long number = this.runs.get();
+		synchronized (this.starting) {
+			number = this.runs.get();
+			this.beingRun.set(number);
+		}
+		try {
+			return this.run(number, change, prompt, startedFrom, properties, progress);
+		} finally {
+			this.beingRun.compareAndSet(number, 0);
+		}
+	}
+
+	/**
+	 * Builds then runs the application, unless stopped meanwhile.
+	 */
+	private Outcome run(long number, String change, String prompt, String startedFrom,
+			Map<String, String> properties, Consumer<String> progress) throws Exception {
 		Project project = Project.find(this.folder);
 
 		// Built first, as what runs is what was built
-		Outcome failed = this.components(List.of(ComponentServer.BUILD_TOOL), null, progress, new ArrayList<>());
-		if (failed != null) {
-			return status(failed, "build_failed");
-		}
-		List<String> build = new ArrayList<>(List.of("-B", "install", "-DskipTests"));
-		build.addAll(properties(properties));
-		Run built = this.run(project, build, Map.of(), progress);
-		if (!built.isSuccess()) {
-			return status(built.failure("Building " + project.getApplication() + " failed"), "build_failed");
+		this.building.lock();
+		try {
+			if (this.runs.get() != number) {
+				return stopped(); // building now would rewrite what a later run starts from
+			}
+			Outcome failed = this.components(List.of(ComponentServer.BUILD_TOOL), null, progress, new ArrayList<>());
+			if (failed != null) {
+				return status(failed, "build_failed");
+			}
+			List<String> build = new ArrayList<>(List.of("-B", "install", "-DskipTests"));
+			build.addAll(properties(properties));
+			Run built = this.run(project, build, Map.of(), progress);
+			if (!built.isSuccess()) {
+				return status(built.failure("Building " + project.getApplication() + " failed"), "build_failed");
+			}
+		} finally {
+			this.building.unlock();
 		}
 
 		// Run, until its status
@@ -651,6 +759,22 @@ public class OfficeBuildTools {
 	}
 
 	/**
+	 * Reads the messages the application running locally sent people, caught
+	 * on this computer.
+	 *
+	 * @param id Id of the message to read whole, or <code>null</code> to list
+	 *           them.
+	 * @return {@link Outcome}.
+	 */
+	public Outcome messages(String id) {
+		if (!this.isRunning()) {
+			this.requester.stopped();
+		}
+		Requester.Answer answer = this.requester.readMessages(id);
+		return new Outcome(answer.isAnswered(), answer.message(), answer.details());
+	}
+
+	/**
 	 * Stops the application running locally.
 	 *
 	 * @return {@link Outcome}.
@@ -682,8 +806,9 @@ public class OfficeBuildTools {
 
 	/**
 	 * <p>
-	 * Stops the application running locally, as building rewrites what it runs
-	 * from: the back end's classes and the front end's built files.
+	 * Stops the application running locally, or being started, as building
+	 * rewrites what it runs from: the back end's classes and the front end's
+	 * built files.
 	 * <p>
 	 * Until something is built, the application keeps running as the person left
 	 * it, so the AI sees and works its window. OfficeAssistant sees it stop and
@@ -693,9 +818,38 @@ public class OfficeBuildTools {
 	 * @throws InterruptedException If interrupted waiting.
 	 */
 	void stopToBuild(Consumer<String> progress) throws InterruptedException {
-		if (this.running.get() != null) {
+		if ((this.running.get() != null) || this.isBeingRun()) {
 			progress.accept("Stopping the application, to build it");
 			this.stop();
+		}
+	}
+
+	/**
+	 * Indicates whether the application is being built or started, to run.
+	 *
+	 * @return <code>true</code> if being run, and not stopped since.
+	 */
+	boolean isBeingRun() {
+		long run = this.beingRun.get();
+		return (run != 0) && (run == this.runs.get());
+	}
+
+	/**
+	 * Holds {@link #building}, with the application stopped. Stopped before
+	 * waiting, so it is not started for nothing, and again once held, as it may
+	 * have been run while waiting.
+	 *
+	 * @param progress Receives what is being done.
+	 * @throws InterruptedException If interrupted waiting.
+	 */
+	private void lockToBuild(Consumer<String> progress) throws InterruptedException {
+		this.stopToBuild(progress);
+		this.building.lock();
+		try {
+			this.stopToBuild(progress);
+		} catch (InterruptedException | RuntimeException ex) {
+			this.building.unlock();
+			throw ex;
 		}
 	}
 
@@ -751,6 +905,119 @@ public class OfficeBuildTools {
 	}
 
 	/**
+	 * Gives the account's costs, as <code>officebuild:costs</code> last kept
+	 * them. AWS is never asked, so no charge is caused. Answers
+	 * <code>billing_page</code>, with the <code>address</code> of AWS's Billing
+	 * page, for an account from AWS's new sign up, whose costs only the person
+	 * sees there, <code>read</code> with the figures of the account's Budget,
+	 * <code>no_budget</code> when it has none, or <code>not_read</code>.
+	 *
+	 * @return {@link Outcome}.
+	 */
+	public Outcome costs() {
+		Path file = this.costsFile;
+		Map<String, Object> costs = null;
+		if ((file != null) && Files.isRegularFile(file)) {
+			try {
+				@SuppressWarnings("unchecked")
+				Map<String, Object> read = mapper.readValue(Files.readString(file), Map.class);
+				costs = read;
+			} catch (Exception ex) {
+				costs = null; // as if not read
+			}
+		}
+		Object status = (costs == null) ? null : costs.get(STATUS);
+		if ("read".equals(status) || "no_budget".equals(status)) {
+			Map<String, Object> given = new LinkedHashMap<>(costs);
+			given.remove("account"); // the person's, so never given to the AI
+			return new Outcome(true, "read".equals(status)
+					? "The whole account's costs, in US dollars, as AWS gave them when read. spent and forecast are of"
+							+ " the month from month, in UTC, and budget is what the person wants to stay within. Either"
+							+ " missing means AWS has not worked it out yet. near marks a free allowance close to its"
+							+ " limit. Give only these figures, and never guess a cost"
+					: "The account has no running budget, so what it spends is not known. The person sets one with See"
+							+ " your costs, in the menu. near marks a free allowance close to its limit. Never guess a"
+							+ " cost",
+					given);
+		}
+		if (!"billing_page".equals(status)) {
+			return new Outcome(false, "The costs have not been read. They are read once connected to AWS",
+					Map.of(STATUS, "not_read"));
+		}
+		return new Outcome(true, "The costs are on AWS's Billing page, " + costs.get("address")
+				+ ", where only the person sees them. Send them there to look, and never guess a cost", costs);
+	}
+
+	/**
+	 * File on <code>main</code> keeping what is live, written by OfficeAssistant
+	 * as the application goes live.
+	 */
+	static final String LIVE_FILE = "live.json";
+
+	/**
+	 * <p>
+	 * Gives the migrations applied to the application's database that is live,
+	 * so the AI never changes one, and puts each change to the schema in a new
+	 * migration. AWS is never asked: while releasing they are as OfficeAssistant
+	 * read them from AWS as the release started, and while prototyping as
+	 * <code>live.json</code> on <code>main</code> keeps them.
+	 * <p>
+	 * Answers <code>live</code>, with each migration's <code>version</code> and
+	 * <code>script</code>, <code>no_database</code> when no database is live, or
+	 * <code>not_read</code>, with where it is from in <code>source</code>,
+	 * <code>live_database</code> or <code>main</code>.
+	 *
+	 * @return {@link Outcome}.
+	 */
+	public Outcome liveMigrations() {
+		Path file = this.historyFile;
+		String source = (file != null) ? "live_database" : "main";
+		tools.jackson.databind.JsonNode live = null;
+		String status;
+		try {
+			if (file != null) {
+				live = Files.isRegularFile(file) ? mapper.readTree(Files.readString(file)) : null;
+				String read = (live == null) ? null : live.path(STATUS).asString(null);
+				status = ("live".equals(read) || "no_database".equals(read)) ? read : "not_read";
+			} else {
+				Git.Result shown = Git.run(this.folder, "show", "main:" + LIVE_FILE);
+				live = shown.isSuccess() ? mapper.readTree(shown.output()) : null;
+				status = ((live != null) && live.path("applied").isArray() && !live.path("applied").isEmpty()) ? "live"
+						: "no_database";
+			}
+		} catch (Exception ex) {
+			status = "not_read";
+		}
+		List<Map<String, Object>> applied = new ArrayList<>();
+		if ("live".equals(status)) {
+			for (tools.jackson.databind.JsonNode each : live.path("applied")) {
+				Map<String, Object> migration = new LinkedHashMap<>();
+				migration.put("version", each.path("version").asString(null));
+				migration.put("script", each.path("script").asString(null));
+				applied.add(migration);
+			}
+			if (applied.isEmpty()) {
+				status = "no_database";
+			}
+		}
+		Map<String, Object> details = new LinkedHashMap<>();
+		details.put(STATUS, status);
+		details.put("source", source);
+		details.put("applied", applied);
+		switch (status) {
+		case "live":
+			List<String> scripts = applied.stream().map((migration) -> String.valueOf(migration.get("script"))).toList();
+			return new Outcome(true, "The database that is live has these migrations applied: "
+					+ String.join(", ", scripts) + ". Never change or remove them, as the live database can not follow."
+					+ " Put each change to the schema in a new migration, numbered after the last of them", details);
+		case "no_database":
+			return new Outcome(true, "No database is live, so every migration is still the change's own", details);
+		default:
+			return new Outcome(false, "What is live could not be read. Change no migration until it is", details);
+		}
+	}
+
+	/**
 	 * Lists the components the application can be made from, each with its
 	 * summary, when to use it, its AWS services, whether it is from the platform,
 	 * and whether the application already uses it: <code>direct</code>,
@@ -802,7 +1069,25 @@ public class OfficeBuildTools {
 			Map<String, Object> used = (Map<String, Object>) service;
 			message.append("* ").append(used.get("service")).append(": ").append(used.get("resources")).append('\n');
 		}
-		message.append('\n').append(switch (String.valueOf(component.get("used"))) {
+		String used = String.valueOf(component.get("used"));
+		List<Object> requires = (List<Object>) component.getOrDefault("requires", List.of());
+		if (!requires.isEmpty()) {
+			message.append("\n## What it requires\n\nAdding it adds these first, if not yet added: ")
+					.append(String.join(", ", requires.stream().map(String::valueOf).toList())).append(".\n");
+		}
+		List<Map<String, Object>> needs = (List<Map<String, Object>>) (Object) component.getOrDefault("needs",
+				List.of());
+		if (!needs.isEmpty() || !requires.isEmpty()) {
+			Map<String, Object> state = null;
+			if ("direct".equals(used) || "through".equals(used)) {
+				state = this.component("needs", name, List.of());
+				answer.put("needs", state.get("needs"));
+			}
+			needs(message, (state != null) && "needs".equals(state.get(STATUS))
+					? (List<Map<String, Object>>) state.get("needs")
+					: needs);
+		}
+		message.append('\n').append(switch (used) {
 		case "direct" -> "The application already uses it, so never add it again.";
 		case "through" -> "The application has it through " + component.get("through")
 				+ ", but it is not yet added in the code. Add it to use it.";
@@ -812,26 +1097,220 @@ public class OfficeBuildTools {
 	}
 
 	/**
-	 * Adds a component to the application's <code>pom.xml</code>. It is then
-	 * added to the code as its guide says.
+	 * Writes the needs of a component, each with whether it is given when known.
+	 */
+	private static void needs(StringBuilder message, List<Map<String, Object>> needs) {
+		if (needs.isEmpty()) {
+			return;
+		}
+		message.append("\n## What it needs\n\n");
+		for (Map<String, Object> need : needs) {
+			message.append("* `").append(need.get("id")).append('`');
+			if (need.get("component") != null) {
+				message.append(" of ").append(need.get("component"));
+			}
+			message.append(", a ").append(need.get("kind")).append(": ").append(need.get("description"));
+			Object state = need.get("state");
+			if ("given".equals(state)) {
+				message.append(" Given.");
+			} else if ("missing".equals(state)) {
+				message.append(" Still missing.");
+			}
+			message.append('\n');
+		}
+		message.append("\nGive a setting with provide. A secret or a file is the person's to give, never yours.\n");
+	}
+
+	/**
+	 * Adds a component to the application's <code>pom.xml</code>, then installs
+	 * it with its plug in, those it requires first. It is then added to the code
+	 * as its guide says.
 	 *
 	 * @param name Name of the component, as listed.
-	 * @return {@link Outcome}: <code>added</code> or <code>already_added</code>.
+	 * @return {@link Outcome}: <code>added</code>, with each need,
+	 *         <code>already_added</code>, or a failure.
 	 * @throws Exception If fails to run Maven.
 	 */
+	@SuppressWarnings("unchecked")
 	public Outcome addComponent(String name) throws Exception {
 		if ((name == null) || name.isBlank()) {
 			return new Outcome(false, "Give the component's name, as listed", Map.of(STATUS, "not_found"));
 		}
+		Path pom = this.folder.resolve(Project.find(this.folder).getModule()).resolve("pom.xml");
+		String before = Files.isRegularFile(pom) ? Files.readString(pom) : null;
 		Map<String, Object> answer = this.catalogue(List.of("-Dofficebuild.name=" + name, PLUGIN + ":add"));
 		Object status = answer.get(STATUS);
-		if ("added".equals(status)) {
-			return new Outcome(true, "Added " + answer.get("name") + " to " + answer.get("pom")
-					+ ". Now add it to the code as its guide says", answer);
-		} else if ("already_added".equals(status)) {
+		if ("already_added".equals(status)) {
 			return new Outcome(true, answer.get("name") + " is already in " + answer.get("pom"), answer);
+		} else if (!"added".equals(status)) {
+			return new Outcome(false, String.valueOf(answer.get("message")), answer);
 		}
-		return new Outcome(false, String.valueOf(answer.get("message")), answer);
+		String added = "Added " + answer.get("name") + " to " + answer.get("pom");
+		if (!Boolean.TRUE.equals(answer.get("plugIn"))) {
+			return new Outcome(true, added + ". Now add it to the code as its guide says", answer);
+		}
+
+		// Install it, those it requires first, else take it out again
+		Map<String, Object> installed = this.component("install", String.valueOf(answer.get("name")), List.of());
+		if (!"installed".equals(installed.get(STATUS))) {
+			if (before != null) {
+				Files.writeString(pom, before);
+			}
+			Map<String, Object> details = new LinkedHashMap<>(installed);
+			details.put(STATUS, "not_installed");
+			return new Outcome(false, "It could not be installed, so is not added: " + installed.get("message"),
+					details);
+		}
+		Map<String, Object> details = new LinkedHashMap<>(answer);
+		details.put("installed", installed.get("installed"));
+		details.put("settings", installed.get("settings"));
+		List<Map<String, Object>> needs = (List<Map<String, Object>>) installed.getOrDefault("needs", List.of());
+		details.put("needs", needs);
+		List<Map<String, Object>> missing = needs.stream().filter((need) -> "missing".equals(need.get("state")))
+				.toList();
+		details.put("missing", missing.stream().map((need) -> need.get("component") + "." + need.get("id")).toList());
+		StringBuilder message = new StringBuilder(added).append(", installing ")
+				.append(String.join(", ", ((List<Object>) installed.get("installed")).stream().map(String::valueOf)
+						.toList()))
+				.append(". Now add it to the code as its guide says.\n");
+		needs(message, needs);
+		return new Outcome(true, message.toString().trim(), details);
+	}
+
+	/**
+	 * Gives a need of a component that is a setting, such as the domain of sign
+	 * in. A secret or file is the person's to give, never the AI's.
+	 *
+	 * @param name  Name of the component whose need it is, as its needs name it.
+	 * @param need  Id of the need.
+	 * @param value Value of the setting.
+	 * @return {@link Outcome}: <code>saved</code>, <code>not_valid</code> with
+	 *         its <code>pattern</code>, <code>not_setting</code>, or a failure.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome provide(String name, String need, String value) throws Exception {
+		if ((name == null) || name.isBlank() || (need == null) || need.isBlank()) {
+			return new Outcome(false, "Give the component and the id of its need, as its needs name them",
+					Map.of(STATUS, "not_setting"));
+		}
+		if ((value == null) || value.isBlank()) {
+			return new Outcome(false, "Give the setting's value", Map.of(STATUS, "not_valid", "need", need));
+		}
+		Map<String, Object> answer = this.component("setting", name,
+				List.of("-Dofficebuild.need=" + need.trim(), "-Dofficebuild.value=" + value.trim()));
+		return switch (String.valueOf(answer.get(STATUS))) {
+		case "saved" -> new Outcome(true, "Saved " + need + " of " + name + " in " + answer.get("settings"), answer);
+		case "not_valid" -> new Outcome(false, "That is not a valid " + need + ". It must match " + answer.get("pattern"),
+				answer);
+		case "not_setting" -> new Outcome(false, need + " is not a setting of " + name
+				+ ". A secret or a file is the person's to give, never yours", answer);
+		default -> new Outcome(false, String.valueOf(answer.get("message")), answer);
+		};
+	}
+
+	/**
+	 * Gives the values a component works out for elsewhere, such as the address
+	 * a provider's console needs, of the application's Region, and its address
+	 * once deployed.
+	 *
+	 * @param name Name of the component.
+	 * @return {@link Outcome}: <code>values</code>, <code>no_region</code>, or a
+	 *         failure.
+	 * @throws Exception If fails to run Maven.
+	 */
+	@SuppressWarnings("unchecked")
+	public Outcome componentValues(String name) throws Exception {
+		if ((name == null) || name.isBlank()) {
+			return new Outcome(false, "Give the component's name, as listed", Map.of(STATUS, "not_added"));
+		}
+		Project project = Project.find(this.folder);
+		List<String> arguments = new ArrayList<>();
+		if (project.getRegion() != null) {
+			arguments.add("-Dofficebuild.region=" + project.getRegion());
+		}
+		Path deployed = project.getDeployedFile("production");
+		if (Files.isRegularFile(deployed)) {
+			String address = mapper.readTree(Files.readString(deployed)).path("address").asString(null);
+			if ((address != null) && !address.isBlank()) {
+				arguments.add("-Dofficebuild.address=" + address);
+			}
+		}
+		Map<String, Object> answer = this.component("values", name, arguments);
+		if (!"values".equals(answer.get(STATUS))) {
+			return new Outcome(false, String.valueOf(answer.get("message")), answer);
+		}
+		List<Map<String, Object>> values = (List<Map<String, Object>>) answer.getOrDefault("values", List.of());
+		if (values.isEmpty()) {
+			return new Outcome(true, name + " gives no values for elsewhere", answer);
+		}
+		StringBuilder message = new StringBuilder("Use each exactly as given, never one of your own:\n");
+		for (Map<String, Object> value : values) {
+			message.append("* `").append(value.get("id")).append("`, ").append(value.get("description")).append(": ")
+					.append(value.get("value")).append('\n');
+		}
+		return new Outcome(true, message.toString().trim(), answer);
+	}
+
+	/**
+	 * Removes a component from the application with its plug in, and those only
+	 * it brought that nothing left requires. What its guide put in the code and
+	 * the front end is then taken out.
+	 *
+	 * @param name Name of the component.
+	 * @return {@link Outcome}: <code>removed</code>, <code>required_by</code>, or
+	 *         a failure.
+	 * @throws Exception If fails to run Maven.
+	 */
+	@SuppressWarnings("unchecked")
+	public Outcome removeComponent(String name) throws Exception {
+		if ((name == null) || name.isBlank()) {
+			return new Outcome(false, "Give the component's name, as listed", Map.of(STATUS, "not_added"));
+		}
+		Map<String, Object> answer = this.component("remove", name, List.of());
+		switch (String.valueOf(answer.get(STATUS))) {
+		case "removed":
+			List<Object> removed = (List<Object>) answer.getOrDefault("removed", List.of(name));
+			return new Outcome(true, "Removed " + String.join(", ", removed.stream().map(String::valueOf).toList())
+					+ ". Now take out of the code and the front end what each one's guide put there,"
+					+ " then build to check nothing still uses them", answer);
+		case "required_by":
+			List<Object> by = (List<Object>) answer.getOrDefault("by", List.of());
+			return new Outcome(false, name + " is still required by "
+					+ String.join(", ", by.stream().map(String::valueOf).toList()) + ", so nothing is removed", answer);
+		default:
+			return new Outcome(false, String.valueOf(answer.get("message")), answer);
+		}
+	}
+
+	/**
+	 * Runs a goal running a component's plug in, in the application's own build,
+	 * and reads its answer.
+	 */
+	private Map<String, Object> component(String goal, String name, List<String> arguments) throws Exception {
+		Project project = Project.find(this.folder);
+		List<String> command = new ArrayList<>(List.of("-B", "-pl", project.getModule(), "-Dofficebuild.name=" + name));
+		command.addAll(arguments);
+		command.add(PLUGIN + ":" + goal);
+		Run run = this.run(project, command, Map.of(), (message) -> {
+		});
+		Map<String, Object> answer = null;
+		for (String line : run.lines) {
+			int index = line.indexOf(COMPONENT_ANSWER);
+			if (index >= 0) {
+				@SuppressWarnings("unchecked")
+				Map<String, Object> read = mapper.readValue(line.substring(index + COMPONENT_ANSWER.length()),
+						Map.class);
+				answer = read;
+			}
+		}
+		if (answer == null) {
+			Outcome failure = run.failure("The plug in of " + name + " failed");
+			Map<String, Object> details = new LinkedHashMap<>(failure.getDetails());
+			details.put(STATUS, "failed");
+			details.put("message", failure.getMessage());
+			return details;
+		}
+		return answer;
 	}
 
 	/**
@@ -944,10 +1423,25 @@ public class OfficeBuildTools {
 
 	/**
 	 * Checks the application, with the goal that builds and tests the back end,
-	 * and whether to check the quality of its code.
+	 * and whether to check the quality of its code. Nothing else is built until
+	 * it ends.
 	 */
 	private Outcome check(Map<String, String> properties, io.modelcontextprotocol.server.McpSyncServerExchange exchange,
 			Consumer<String> progress, String goal, boolean isQuality, String since) throws Exception {
+		this.lockToBuild(progress);
+		try {
+			return this.checkBuilt(properties, exchange, progress, goal, isQuality, since);
+		} finally {
+			this.building.unlock();
+		}
+	}
+
+	/**
+	 * Checks the application, while {@link #building} is held.
+	 */
+	private Outcome checkBuilt(Map<String, String> properties,
+			io.modelcontextprotocol.server.McpSyncServerExchange exchange, Consumer<String> progress, String goal,
+			boolean isQuality, String since) throws Exception {
 		Project project = Project.find(this.folder);
 
 		// Measured afresh, so only this run's tests count
@@ -957,7 +1451,6 @@ public class OfficeBuildTools {
 			Git.delete(measures);
 			environment = Map.of(COVERAGE_FOLDER, measures.toString());
 		}
-		this.stopToBuild(progress);
 		List<String> checked = new ArrayList<>();
 		Outcome failed = this.components(List.of(ComponentServer.BUILD_TOOL, ComponentServer.TEST_TOOL), exchange,
 				progress, checked);
@@ -1149,6 +1642,107 @@ public class OfficeBuildTools {
 			Git.delete(there);
 			this.building.unlock();
 		}
+	}
+
+	/**
+	 * Start of the line <code>officebuild:schema</code> answers.
+	 */
+	static final String SCHEMA_ANSWER = "OFFICEBUILD_SCHEMA ";
+
+	/**
+	 * Start of the line <code>officebuild:history</code> answers.
+	 */
+	static final String HISTORY_ANSWER = "OFFICEBUILD_HISTORY ";
+
+	/**
+	 * Folder of the database's migrations in the back end.
+	 */
+	static final String MIGRATIONS = "src/main/resources/db/migration";
+
+	/**
+	 * <p>
+	 * Checks the migrations of the project as it is now can be applied while
+	 * the code of an earlier commit, the one that is live, keeps running, as
+	 * <code>officebuild:schema</code> answers.
+	 * <p>
+	 * It is checked in a folder of its own, a Git worktree of the commit, so its
+	 * class path holds the live code's entities and the migrations it went live
+	 * with. The project is left as it is. Only OfficeAssistant runs it, as a
+	 * release is checked, so it is never offered as a tool.
+	 *
+	 * @param live     Commit, or other revision, of the code that is live.
+	 * @param history  File of the migrations applied to the database that is
+	 *                 live, as <code>officebuild:history</code> answers them, or
+	 *                 <code>null</code> when none beyond the live code's.
+	 * @param progress Receives what is being done.
+	 * @return {@link Outcome}, with its <code>status</code>: <code>checked</code>,
+	 *         one of the fixed statuses of the migrations, or
+	 *         <code>not_checked</code>.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome checkSchema(String live, Path history, Consumer<String> progress) throws Exception {
+		Project project = Project.find(this.folder);
+		if ((live == null) || !REVISION.matcher(live).matches()) {
+			return notChecked("Give the commit of the code that is live");
+		}
+		Path migrations = project.getFolder().resolve(project.getModule()).resolve(MIGRATIONS).normalize();
+		Path there = Files.createTempDirectory("officebuild-live-");
+		try {
+			progress.accept("Making the code that is live to check the migrations against");
+			Git.Result added = Git.run(this.folder, "worktree", "add", "--detach", "--quiet", there.toString(), live);
+			if (!added.isSuccess()) {
+				return notChecked("The code of " + live + " could not be made: " + added.output());
+			}
+			try {
+				Project liveProject = Project.find(there);
+				List<String> arguments = new ArrayList<>(List.of("-B", "-pl", liveProject.getModule(), "compile",
+						PLUGIN + ":schema", "-Dofficebuild.releaseMigrations=" + migrations));
+				if (history != null) {
+					arguments.add("-Dofficebuild.history=" + history.toAbsolutePath());
+				}
+				Run run = this.run(liveProject, arguments, Map.of(), progress);
+				Map<String, Object> answer = null;
+				for (String line : run.lines) {
+					int index = line.indexOf(SCHEMA_ANSWER);
+					if (index >= 0) {
+						@SuppressWarnings("unchecked")
+						Map<String, Object> read = mapper.readValue(line.substring(index + SCHEMA_ANSWER.length()),
+								Map.class);
+						answer = read;
+					}
+				}
+				if (answer == null) {
+					return status(run.failure("The code that is live could not be built to check the migrations"),
+							NOT_CHECKED);
+				}
+				Map<String, Object> details = new LinkedHashMap<>(answer);
+				return CHECKED.equals(details.get(STATUS))
+						? new Outcome(true, "The migrations can be applied while the code that is live runs", details)
+						: new Outcome(false, String.valueOf(details.get("message")), details);
+			} finally {
+				Git.run(this.folder, "worktree", "remove", "--force", there.toString());
+			}
+		} finally {
+			Git.delete(there);
+		}
+	}
+
+	/**
+	 * Reads the migrations applied to the live application's database, only
+	 * reading, as <code>officebuild:history</code> answers. Connecting to DSQL
+	 * needs the full sign in.
+	 *
+	 * @param profile    AWS profile to sign in with, or <code>null</code>.
+	 * @param properties Build properties.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with the answer in its details.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome history(String profile, Map<String, String> properties, Consumer<String> progress)
+			throws Exception {
+		return this.answered("history", HISTORY_ANSWER, profile, properties, progress,
+				(answer) -> "read".equals(answer.get(STATUS)) || "not_deployed".equals(answer.get(STATUS)),
+				"Read the migrations applied to ", "Reading the migrations applied to ");
 	}
 
 	/**
@@ -1358,8 +1952,9 @@ public class OfficeBuildTools {
 	}
 
 	/**
-	 * Pushes <code>main</code> to the application's CodeCommit repository,
-	 * making the repository first if need be.
+	 * Pushes a branch to the application's CodeCommit repository,
+	 * <code>main</code> unless <code>officebuild.branch</code> says otherwise,
+	 * or deletes it given <code>officebuild.delete</code>.
 	 *
 	 * @param profile    AWS profile to sign in with, or <code>null</code> for
 	 *                   AWS's usual credentials.
@@ -1367,8 +1962,8 @@ public class OfficeBuildTools {
 	 *                   <code>officebuild.emulatorPort</code>.
 	 * @param progress   Receives what is being done.
 	 * @return {@link Outcome}, with its <code>status</code>: <code>pushed</code>,
-	 *         <code>not_connected</code>, <code>rejected</code> or
-	 *         <code>failed</code>.
+	 *         <code>deleted</code>, <code>not_connected</code>, <code>gone</code>,
+	 *         <code>rejected</code> or <code>failed</code>.
 	 * @throws Exception If fails to run Maven.
 	 */
 	public Outcome push(String profile, Map<String, String> properties, Consumer<String> progress)
@@ -1391,9 +1986,36 @@ public class OfficeBuildTools {
 			return status(run.failure("Pushing " + project.getApplication() + " failed"), "failed");
 		}
 		Map<String, Object> details = new LinkedHashMap<>(answer);
-		return "pushed".equals(details.get(STATUS))
-				? new Outcome(true, "Pushed " + project.getApplication() + " to " + details.get("repository"), details)
-				: new Outcome(false, String.valueOf(details.get("message")), details);
+		if ("pushed".equals(details.get(STATUS))) {
+			return new Outcome(true, "Pushed " + project.getApplication(), details);
+		} else if ("deleted".equals(details.get(STATUS))) {
+			return new Outcome(true, "Deleted the branch of " + project.getApplication(), details);
+		}
+		return new Outcome(false, String.valueOf(details.get("message")), details);
+	}
+
+	/**
+	 * <p>
+	 * Removes the application from AWS for good, as
+	 * <code>officebuild:destroy</code> answers. Without
+	 * <code>officebuild.confirm</code> naming the application, it only finds
+	 * what would be removed, answering <code>confirm_needed</code>.
+	 * <p>
+	 * Only for OfficeAssistant to run as the person presses. Never offered as a
+	 * tool, so the AI can never remove the application.
+	 *
+	 * @param profile    AWS profile to sign in with, or <code>null</code>.
+	 * @param properties Build properties, such as <code>officebuild.confirm</code>
+	 *                   and <code>officebuild.deleteRepository</code>.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with the answer in its details.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome destroy(String profile, Map<String, String> properties, Consumer<String> progress)
+			throws Exception {
+		return this.answered("destroy", DESTROY_ANSWER, profile, properties, progress,
+				(answer) -> List.of("removed", "confirm_needed", "nothing_found").contains(answer.get(STATUS)),
+				"Took down ", "Taking down ");
 	}
 
 	/**
@@ -1495,6 +2117,174 @@ public class OfficeBuildTools {
 	}
 
 	/**
+	 * Lists each secret the application reads that the person gives, such as
+	 * Google's client secret, and whether it is in AWS, as
+	 * <code>officebuild:secrets</code> answers, never reading a value. For
+	 * OfficeAssistant while the release goes live, never the AI. The application
+	 * is built first.
+	 *
+	 * @param profile    AWS profile to sign in with, or <code>null</code>.
+	 * @param properties Build properties.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with its <code>status</code>:
+	 *         <code>secrets</code>, with its <code>needs</code>,
+	 *         <code>others</code> and the count <code>missing</code>, or
+	 *         <code>not_connected</code> or <code>failed</code>.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome secrets(String profile, Map<String, String> properties, Consumer<String> progress)
+			throws Exception {
+		return this.answered("secrets", COMPONENT_ANSWER, profile, properties, progress,
+				(answer) -> "secrets".equals(answer.get(STATUS)), "Read the secrets in AWS of ",
+				"Reading the secrets in AWS of ");
+	}
+
+	/**
+	 * Saves a secret or file the person gives straight to AWS, as
+	 * <code>officebuild:provide-secret</code> answers, never through the AI and
+	 * never kept on this computer. The secret goes to Maven in its environment,
+	 * so is never on a command line. For OfficeAssistant while the release goes
+	 * live, never the AI.
+	 *
+	 * @param component  Component whose need it is.
+	 * @param need       Id of the need.
+	 * @param secret     Secret the person typed, or <code>null</code> for a file.
+	 * @param file       File the person gave, or <code>null</code> for a secret.
+	 * @param profile    AWS profile to sign in with, or <code>null</code>.
+	 * @param properties Build properties.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with its <code>status</code>: <code>saved</code>,
+	 *         <code>not_valid</code>, <code>not_secret</code>,
+	 *         <code>not_read</code>, <code>not_connected</code> or
+	 *         <code>failed</code>. Never the value.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome provideSecret(String component, String need, String secret, Path file, String profile,
+			Map<String, String> properties, Consumer<String> progress) throws Exception {
+		Map<String, String> given = new LinkedHashMap<>(properties);
+		given.put("officebuild.name", component);
+		given.put("officebuild.need", need);
+		if (file != null) {
+			given.put("officebuild.file", file.toAbsolutePath().toString());
+		}
+		Map<String, String> environment = (secret != null) ? Map.of("OFFICEBUILD_SECRET", secret) : Map.of();
+		return this.answered("provide-secret", COMPONENT_ANSWER, profile, given, environment, progress,
+				(answer) -> "saved".equals(answer.get(STATUS)), "Saved the secret in AWS for ", "Saving the secret of ");
+	}
+
+	/**
+	 * Chooses the domain the application is published at, as
+	 * <code>officebuild:domain</code> answers, keeping it with the code. For
+	 * OfficeAssistant at the first release, once the person is signed in to AWS,
+	 * never the AI.
+	 *
+	 * @param domain     Domain, such as <code>bloom-shop.com</code>,
+	 *                   <code>none</code> for the address CloudFront gives, or
+	 *                   <code>null</code> to read the one kept.
+	 * @param bring      Whether the person brings the domain, bought elsewhere.
+	 * @param profile    AWS profile to sign in with, or <code>null</code>.
+	 * @param properties Build properties.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with its <code>status</code>: <code>ready</code>
+	 *         with its <code>address</code>, <code>cloudfront</code>,
+	 *         <code>name_servers</code> with its <code>nameServers</code>,
+	 *         <code>not_bought</code>, <code>not_valid</code>,
+	 *         <code>not_connected</code> or <code>failed</code>.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome domain(String domain, boolean bring, String profile, Map<String, String> properties,
+			Consumer<String> progress) throws Exception {
+		Map<String, String> given = new LinkedHashMap<>(properties);
+		if (domain != null) {
+			given.put("officebuild.domain", domain);
+		}
+		given.put("officebuild.bring", String.valueOf(bring));
+		return this.answered("domain", COMPONENT_ANSWER, profile, given, progress,
+				(answer) -> "ready".equals(answer.get(STATUS)) || "cloudfront".equals(answer.get(STATUS)),
+				"Chose the domain of ", "Choosing the domain of ");
+	}
+
+	/**
+	 * Lists the ways the live application has of making an administrator, as
+	 * <code>officebuild:sign-in-ways</code> answers: each with its
+	 * <code>id</code> and <code>label</code>, and either the
+	 * <code>signInAddress</code> to open in the web window or the
+	 * <code>fields</code> to show on the page. None when it has no way of
+	 * signing in. For OfficeAssistant, never the AI.
+	 *
+	 * @param profile    AWS profile to sign in with, or <code>null</code>.
+	 * @param properties Build properties.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with its <code>status</code>: <code>ways</code>,
+	 *         <code>not_deployed</code>, <code>not_connected</code> or
+	 *         <code>failed</code>.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome signInWays(String profile, Map<String, String> properties, Consumer<String> progress)
+			throws Exception {
+		return this.answered("sign-in-ways", COMPONENT_ANSWER, profile, properties, progress,
+				(answer) -> "ways".equals(answer.get(STATUS)), "Read the ways of signing in to ",
+				"Reading the ways of signing in to ");
+	}
+
+	/**
+	 * Makes an administrator of the live application by one of its ways, as
+	 * <code>officebuild:add-administrator</code> answers. The answers to its
+	 * fields, and the cookies of the live application in the web window, go to
+	 * Maven in its environment, so are never on a command line, and never pass
+	 * through the AI. For OfficeAssistant, never the AI.
+	 *
+	 * @param way        Id of the way.
+	 * @param answers    Answers to its fields, by name, or empty.
+	 * @param cookies    Cookies of the live application in the web window, as a
+	 *                   browser sends them, or <code>null</code>.
+	 * @param profile    AWS profile to sign in with, or <code>null</code>.
+	 * @param properties Build properties.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with its <code>status</code>: <code>added</code>,
+	 *         <code>not_signed_in</code>, <code>not_valid</code>,
+	 *         <code>no_such_way</code>, <code>not_deployed</code>,
+	 *         <code>not_connected</code> or <code>failed</code>.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome addAdministrator(String way, Map<String, String> answers, String cookies, String profile,
+			Map<String, String> properties, Consumer<String> progress) throws Exception {
+		Map<String, String> given = new LinkedHashMap<>(properties);
+		given.put("officebuild.way", way);
+		Map<String, String> environment = new LinkedHashMap<>();
+		environment.put("OFFICEBUILD_ADMINISTRATOR_ANSWERS",
+				mapper.writeValueAsString((answers == null) ? Map.of() : answers));
+		if (cookies != null) {
+			environment.put("OFFICEBUILD_COOKIES", cookies);
+		}
+		return this.answered("add-administrator", COMPONENT_ANSWER, profile, given, environment, progress,
+				(answer) -> "added".equals(answer.get(STATUS)), "Made an administrator of ",
+				"Making an administrator of ");
+	}
+
+	/**
+	 * Reads the account's costs and keeps them in the file
+	 * <code>officebuild.costsFile</code> names, as
+	 * <code>officebuild:costs</code> answers, for {@link #costs()} to read.
+	 * Sign in fully, as a narrow role hides which sign up made the account.
+	 *
+	 * @param profile    AWS profile to sign in with, or <code>null</code>.
+	 * @param properties Build properties.
+	 * @param progress   Receives what is being done.
+	 * @return {@link Outcome}, with its <code>status</code>:
+	 *         <code>billing_page</code>, <code>read</code>,
+	 *         <code>no_budget</code>, <code>not_read</code>,
+	 *         <code>not_connected</code> or <code>failed</code>.
+	 * @throws Exception If fails to run Maven.
+	 */
+	public Outcome readCosts(String profile, Map<String, String> properties, Consumer<String> progress)
+			throws Exception {
+		return this.answered("costs", COSTS_ANSWER, profile, properties, progress,
+				(answer) -> !answer.containsKey("message"), "Read the costs of the account of ",
+				"Reading the costs of ");
+	}
+
+	/**
 	 * Makes the read only role the AI looks at the account with, or brings it up
 	 * to date, as <code>officebuild:investigate</code> answers.
 	 *
@@ -1539,23 +2329,6 @@ public class OfficeBuildTools {
 		return this.answered("administrator", ADMINISTRATOR_ANSWER, profile, given, environment, progress,
 				(answer) -> "made".equals(answer.get(STATUS)), "Made the administrator " + username + " for ",
 				"Making the administrator for ");
-	}
-
-	/**
-	 * Removes the application from AWS.
-	 *
-	 * @param profile  AWS profile to sign in with, or <code>null</code>.
-	 * @param progress Receives what is being done.
-	 * @return {@link Outcome}.
-	 * @throws Exception If fails to run Maven.
-	 */
-	public Outcome destroy(String profile, Consumer<String> progress) throws Exception {
-		Project project = Project.find(this.folder);
-		List<String> arguments = new ArrayList<>(List.of("-B", "-pl", project.getModule(), PLUGIN + ":destroy"));
-		arguments.addAll(profile(profile));
-		Run run = this.run(project, arguments, Map.of(), progress);
-		return run.isSuccess() ? new Outcome(true, "Removed " + project.getApplication() + " from AWS", Map.of())
-				: run.failure("Removing " + project.getApplication() + " failed");
 	}
 
 	/**
@@ -1722,6 +2495,9 @@ public class OfficeBuildTools {
 		int exit;
 		this.building.lock();
 		try {
+			if (arguments.stream().anyMatch(BUILDING::contains)) {
+				Git.delete(project.getFolder().resolve(project.getModule()).resolve(BUILT_MIGRATIONS).normalize());
+			}
 			exit = this.maven.run(project.getFolder(), arguments, environment, (line) -> {
 				lines.add(line);
 				listener.accept(line);

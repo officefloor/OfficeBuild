@@ -28,8 +28,9 @@ import software.amazon.awssdk.regions.Region;
  * <p>
  * Answers one line, <code>OFFICEBUILD_FETCH</code> then JSON, with a fixed
  * status: <code>fetched</code>, or <code>not_found</code> when the repository
- * has no such branch. Failing, the status is <code>not_set_up</code> when there
- * is no operations stack, <code>not_connected</code>, or <code>failed</code>.
+ * has no such branch. Failing, the status is <code>gone</code> when CodeCommit
+ * has no repository of the application's name, never answered when CodeCommit
+ * refuses, <code>not_connected</code>, or <code>failed</code>.
  *
  * @author Daniel Sagenschneider
  */
@@ -100,8 +101,8 @@ public class FetchMojo extends AbstractMojo {
 			answer.put("ref", CodePush.FETCHED_PREFIX + this.branch);
 			getLog().info(ANSWER_LINE + mapper.writeValueAsString(answer));
 		}
-		case NOT_SET_UP -> this.fail("not_set_up",
-				this.application + " has no operations stack, so no repository. Set it up first");
+		case GONE -> this.fail("gone",
+				"There is no repository named " + this.application + " in CodeCommit. Set it up to make it");
 		default -> this.fail("failed", "Failed to fetch " + this.branch + ": " + result.output().strip());
 		}
 	}

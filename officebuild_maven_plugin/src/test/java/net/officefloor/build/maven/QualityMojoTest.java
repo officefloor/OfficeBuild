@@ -73,6 +73,23 @@ public class QualityMojoTest {
 		assertEquals(List.of("web/src/debug.ts:2 no-console: Unexpected console statement."), this.errors);
 	}
 
+	@Test
+	public void checksTheMigrationsHoldOnlyWhatDsqlAccepts() throws Exception {
+		this.write("app/src/main/resources/db/migration/V1__item.sql",
+				"CREATE TABLE item (id UUID PRIMARY KEY, name VARCHAR(100));\n");
+		this.mojo("app").execute();
+		assertTrue(this.infos.contains("Checking the database's migrations hold only what Aurora DSQL accepts"),
+				this.infos.toString());
+
+		this.write("app/src/main/resources/db/migration/V2__item_colour.sql",
+				"ALTER TABLE item ADD COLUMN colour VARCHAR(20) DEFAULT 'red';\n");
+		assertThrows(MojoFailureException.class, () -> this.mojo("app").execute());
+		assertEquals(1, this.errors.size());
+		assertTrue(this.errors.get(0).startsWith(
+				"app/src/main/resources/db/migration/V2__item_colour.sql:1 dsql-lint/add_column_constraint: "),
+				this.errors.get(0));
+	}
+
 	private QualityMojo mojo(String module) throws Exception {
 		Path base = this.folder.resolve(module);
 		Files.createDirectories(base);

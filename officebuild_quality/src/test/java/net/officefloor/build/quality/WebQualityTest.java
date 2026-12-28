@@ -48,6 +48,29 @@ public class WebQualityTest {
 	}
 
 	@Test
+	public void findsWhatDsqlRefusesInTheMigrations() throws Exception {
+		String migrations = "app/src/main/resources/db/migration";
+		this.write(migrations + "/V1__item.sql", "CREATE TABLE item (id UUID PRIMARY KEY, name VARCHAR(100));\n");
+		this.write(migrations + "/V2__item_name.sql", "CREATE INDEX item_name ON item (name);\n");
+		this.write(migrations + "/V3__item_size.sql",
+				"ALTER TABLE item ADD COLUMN size INTEGER;\nALTER TABLE item ADD COLUMN note TEXT;\n");
+		WebQuality.Answer answer = this.checker().migrations(this.folder, this.folder.resolve(migrations));
+		assertEquals(List.of(), answer.formatted());
+		assertEquals(List.of(migrations + "/V2__item_name.sql 1 dsql-lint/index_async",
+				migrations + "/V3__item_size.sql 1 dsql-lint/multi_ddl_transaction"),
+				answer.problems().stream().map((problem) -> problem.file() + " " + problem.line() + " " + problem.rule())
+						.toList());
+		assertFalse(answer.isPassed());
+	}
+
+	@Test
+	public void passesMigrationsDsqlAccepts() throws Exception {
+		this.write("db/V1__item.sql", "CREATE TABLE item (id UUID PRIMARY KEY, name VARCHAR(100));\n");
+		this.write("db/V2__item_name.sql", "CREATE INDEX ASYNC item_name ON item (name);\n");
+		assertTrue(this.checker().migrations(this.folder, this.folder.resolve("db")).isPassed());
+	}
+
+	@Test
 	public void passesCleanCode() throws Exception {
 		this.write("web/src/api.ts", "export const greeting = 'Hello';\n");
 		WebQuality.Answer answer = this.checker().check(this.folder, this.folder.resolve("web"));

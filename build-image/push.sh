@@ -2,9 +2,9 @@
 #
 # Pushes the build image of this version of the platform, built by build.sh, to
 # the repository officebuild in an AWS account's own ECR, in the region its
-# application runs in. Until step 17 of Building it in OfficeAssistant's
-# docs/lifecycle.md publishes the images to ECR Public, the operations stack of
-# a SNAPSHOT takes its build image from there. See The operations stack in
+# application runs in. Only released versions are on ECR Public, published by the
+# release job with publish.sh, so the operations stack of a SNAPSHOT takes its
+# build image from there. See The operations stack in
 # docs/design.md.
 #
 # Usage: push.sh <region>

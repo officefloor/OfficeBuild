@@ -22,6 +22,11 @@ updates:
   # A release is a day old before it is taken, as pnpm's minimum release age asks
   cooldown:
     default-days: 1
+  # typescript-eslint supports TypeScript only below 6.1, read on 28 December
+  # 2026. Allow it once typescript-eslint does
+  ignore:
+  - dependency-name: typescript
+    versions: [">=6.1.0"]
 - package-ecosystem: github-actions
   directory: "/"
   schedule:

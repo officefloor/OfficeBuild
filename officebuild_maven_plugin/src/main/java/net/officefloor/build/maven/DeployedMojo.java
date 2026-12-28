@@ -23,17 +23,19 @@ import software.amazon.awssdk.regions.Region;
 /**
  * <p>
  * Reads what is deployed of the application, as the release pipeline deployed
- * it, from what was built here: its address, and what the work after
- * deployment would still ask, such as <code>administrator.password</code> when
- * the application has sign in and no administrator. Nothing is changed.
+ * it, from what was built here: its address, what the work after deployment
+ * would still ask, and whether an administrator is needed, as the application
+ * has a way of signing in, any way, and no administrator yet. Nothing is
+ * changed.
  * <p>
  * Finding what would be asked may need more than reading the stacks, such as
  * reading the users, so <code>-Dofficebuild.asks=false</code> reads only the
  * address.
  * <p>
  * Answers one line, <code>OFFICEBUILD_DEPLOYED</code> then JSON, with a fixed
- * status: <code>deployed</code>, with <code>address</code> and
- * <code>unanswered</code>, or <code>not_deployed</code>. Failing, the status is
+ * status: <code>deployed</code>, with <code>address</code>,
+ * <code>unanswered</code> and <code>administratorNeeded</code>, or
+ * <code>not_deployed</code>. Failing, the status is
  * <code>not_connected</code> or <code>failed</code>.
  *
  * @author Daniel Sagenschneider
@@ -45,6 +47,13 @@ public class DeployedMojo extends AbstractMojo {
 	 * Start of the line answering what is deployed.
 	 */
 	public static final String ANSWER_LINE = "OFFICEBUILD_DEPLOYED ";
+
+	/**
+	 * Address the application is served at on AWS Emulator, by a stand in, as
+	 * AWS Emulator has no hosting. Never given for AWS.
+	 */
+	@Parameter(property = "officebuild.emulatorAddress")
+	String emulatorAddress;
 
 	@Parameter(property = "officebuild.components", required = true)
 	List<File> components;
@@ -108,7 +117,7 @@ public class DeployedMojo extends AbstractMojo {
 		try (URLClassLoader modules = DeployMojo.applicationClassLoader(this.classpathElements)) {
 			thread.setContextClassLoader(modules);
 			deployed = new Deployer(new Deployer.Configuration(deployment, this.application, Region.of(this.region),
-					access).progress(getLog()::info)).deployed(this.asks);
+					access).progress(getLog()::info).emulatorAddress(this.emulatorAddress)).deployed(this.asks);
 		} catch (Exception ex) {
 			this.fail("failed", "Failed to read what is deployed of " + this.application + ": " + ex.getMessage());
 			return;
@@ -125,6 +134,9 @@ public class DeployedMojo extends AbstractMojo {
 			}
 			if (deployed.unanswered() != null) {
 				answer.put("unanswered", deployed.unanswered());
+			}
+			if (deployed.isAdministratorNeeded() != null) {
+				answer.put("administratorNeeded", deployed.isAdministratorNeeded());
 			}
 		}
 		getLog().info(ANSWER_LINE + mapper.writeValueAsString(answer));

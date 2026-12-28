@@ -54,12 +54,20 @@ public class TestProgress {
 	static final String TEST_RUN = "OFFICEBUILD_TEST_RUN";
 
 	/**
+	 * Environment variable having the reporter stop the black box tests once one
+	 * fails.
+	 */
+	static final String STOP_AT_FAILURE = "OFFICEBUILD_STOP_AT_FAILURE";
+
+	/**
 	 * Run of the tests of the change.
 	 */
 	public static final String CHANGE = "change";
 
 	/**
-	 * Run of the tests against the code from before the change.
+	 * Run of the tests against the code from before the change. One failing
+	 * already shows they notice the change, so the black box tests stop there,
+	 * as each of the rest may wait its whole time for what is not there yet.
 	 */
 	public static final String BEFORE = "before";
 
@@ -152,7 +160,8 @@ public class TestProgress {
 		 */
 		public Map<String, String> environment() {
 			return Map.of(REPORTER, TestProgress.this.reporter.toString(), BLACK_BOX_PROGRESS,
-					TestProgress.this.folder.resolve(BLACK_BOX_FILE).toString(), TEST_RUN, this.id);
+					TestProgress.this.folder.resolve(BLACK_BOX_FILE).toString(), TEST_RUN, this.id, STOP_AT_FAILURE,
+					String.valueOf(BEFORE.equals(this.kind)));
 		}
 
 		/**

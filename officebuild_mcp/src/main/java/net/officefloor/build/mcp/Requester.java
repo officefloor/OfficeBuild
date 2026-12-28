@@ -72,6 +72,11 @@ public class Requester {
 	static final int MAX_SENT = 1024 * 1024;
 
 	/**
+	 * Most messages listed, the newest.
+	 */
+	static final int MAX_MESSAGES = 50;
+
+	/**
 	 * Headers set by the connection, never by the request.
 	 */
 	private static final Set<String> RESTRICTED = Set.of("connection", "content-length", "expect", "host", "upgrade");
@@ -80,6 +85,11 @@ public class Requester {
 	 * Longest to wait for an answer.
 	 */
 	private static final Duration TIMEOUT = Duration.ofSeconds(30);
+
+	/**
+	 * Most addresses a sign in sends on through.
+	 */
+	private static final int MAX_SIGN_IN_HOPS = 5;
 
 	private static final ObjectMapper mapper = new ObjectMapper();
 
@@ -111,6 +121,12 @@ public class Requester {
 	private List<String> signIns = List.of();
 
 	/**
+	 * Path listing the messages the application sent people, or
+	 * <code>null</code> when it can send none.
+	 */
+	private String messages = null;
+
+	/**
 	 * Cookies kept for each seed user, by their name, then the cookie's name.
 	 */
 	private final Map<String, Map<String, String>> cookies = new LinkedHashMap<>();
@@ -135,19 +151,22 @@ public class Requester {
 		HttpClient.Builder builder = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10))
 				.followRedirects(HttpClient.Redirect.NEVER);
 		List<String> signIns = List.of();
+		String messages = null;
 		if (certificate != null) {
 			builder.sslContext(trusting(certificate));
 			Path run = certificate.resolveSibling("run.json");
 			if (Files.isRegularFile(run)) {
-				JsonNode paths = mapper.readTree(Files.readString(run)).path("signIns");
+				JsonNode described = mapper.readTree(Files.readString(run));
+				messages = described.path("messages").asString(null);
 				List<String> found = new java.util.ArrayList<>();
-				paths.forEach((path) -> found.add(path.asString()));
+				described.path("signIns").forEach((path) -> found.add(path.asString()));
 				signIns = List.copyOf(found);
 			}
 		}
 		this.address = address.endsWith("/") ? address.substring(0, address.length() - 1) : address;
 		this.client = builder.build();
 		this.signIns = signIns;
+		this.messages = messages;
 		this.cookies.clear();
 		this.sessions.clear();
 	}
@@ -159,6 +178,7 @@ public class Requester {
 		this.address = null;
 		this.client = null;
 		this.signIns = List.of();
+		this.messages = null;
 		this.cookies.clear();
 		this.sessions.clear();
 	}
@@ -171,6 +191,71 @@ public class Requester {
 	 */
 	synchronized void signIns(List<String> paths) {
 		this.signIns = List.copyOf(paths);
+	}
+
+	/**
+	 * Specifies the path listing the messages, for testing an application
+	 * served over HTTP.
+	 *
+	 * @param path Path.
+	 */
+	synchronized void messages(String path) {
+		this.messages = path;
+	}
+
+	/**
+	 * Reads the messages the application sent people, such as emails, caught as
+	 * it runs locally.
+	 *
+	 * @param id Id of the message to read whole, or <code>null</code> to list
+	 *           them, newest first, without what they say.
+	 * @return {@link Answer}, with <code>status</code> <code>read</code>.
+	 */
+	public synchronized Answer readMessages(String id) {
+		if ((this.address == null) || (this.client == null)) {
+			return refused("not_running", "The application is not running. Use run first.");
+		}
+		if (this.messages == null) {
+			return refused("sends_none", "The application has no component that sends messages");
+		}
+		try {
+			HttpResponse<String> response = this.client.send(
+					HttpRequest.newBuilder(URI.create(this.address + this.messages)).timeout(TIMEOUT).GET().build(),
+					HttpResponse.BodyHandlers.ofString());
+			if (response.statusCode() != 200) {
+				return refused("failed", "The messages could not be read: answered " + response.statusCode());
+			}
+			List<Map<String, Object>> found = new java.util.ArrayList<>();
+			for (JsonNode message : mapper.readTree(response.body()).path("messages")) {
+				@SuppressWarnings("unchecked")
+				Map<String, Object> read = mapper.convertValue(message, LinkedHashMap.class);
+				read.computeIfPresent("sent",
+						(name, sent) -> java.time.Instant.ofEpochMilli(((Number) sent).longValue()).toString());
+				if ((id == null) || id.isBlank()) {
+					read.remove("text");
+					read.remove("html");
+				} else if (!id.strip().equals(read.get("id"))) {
+					continue;
+				}
+				found.add(read);
+			}
+			if ((id != null) && !id.isBlank() && found.isEmpty()) {
+				return refused("unknown_message", "No message has that id. List them, as they clear when the"
+						+ " application is run again.");
+			}
+			List<Map<String, Object>> given = found.subList(0, Math.min(found.size(), MAX_MESSAGES));
+			Map<String, Object> details = new LinkedHashMap<>();
+			details.put("status", "read");
+			details.put("sent", found.size());
+			details.put("messages", given);
+			return new Answer(true, given.isEmpty() ? "No message has been sent yet" : mapper.writeValueAsString(given),
+					details);
+		} catch (InterruptedException ex) {
+			Thread.currentThread().interrupt();
+			return refused("failed", "Interrupted reading the messages");
+		} catch (Exception ex) {
+			return refused("failed", "The messages could not be read: " + ex.getClass().getSimpleName());
+		}
 	}
 
 	/**
@@ -276,6 +361,23 @@ public class Requester {
 					.POST(HttpRequest.BodyPublishers.ofByteArray(body)).build();
 			HttpResponse<byte[]> response = this.client.send(request, HttpResponse.BodyHandlers.ofByteArray());
 			keep(jar, response);
+
+			// A sign in may send on through the application's own addresses, such as
+			// through a stand in for a provider, keeping the cookies each sets
+			for (int hop = 0; (hop < MAX_SIGN_IN_HOPS) && isRedirect(response.statusCode()); hop++) {
+				URI next = this.onApplication(request.uri(), response.headers().firstValue("Location").orElse(null));
+				if (next == null) {
+					return refused("not_signed_in", who + " could not be signed in: the sign in sent elsewhere");
+				}
+				HttpRequest.Builder follow = HttpRequest.newBuilder(next).timeout(TIMEOUT).GET();
+				String cookie = cookieHeader(jar);
+				if (!cookie.isEmpty()) {
+					follow.header("Cookie", cookie);
+				}
+				request = follow.build();
+				response = this.client.send(request, HttpResponse.BodyHandlers.ofByteArray());
+				keep(jar, response);
+			}
 			if ((response.statusCode() != 200) || jar.isEmpty()) {
 				return refused("not_signed_in", who + " could not be signed in: the sign in answered "
 						+ response.statusCode());
@@ -289,6 +391,36 @@ public class Requester {
 		this.cookies.put(who, jar);
 		this.sessions.put(who, Set.copyOf(jar.keySet()));
 		return null;
+	}
+
+	/**
+	 * Indicates whether a status sends on to another address.
+	 */
+	private static boolean isRedirect(int status) {
+		return (status == 301) || (status == 302) || (status == 303) || (status == 307) || (status == 308);
+	}
+
+	/**
+	 * Resolves where a sign in sends on to, only when on the application.
+	 *
+	 * @param from     Address answered.
+	 * @param location Location given.
+	 * @return Address on the application, or <code>null</code> when elsewhere
+	 *         or not given.
+	 */
+	private URI onApplication(URI from, String location) {
+		if ((location == null) || location.isBlank()) {
+			return null;
+		}
+		try {
+			URI next = from.resolve(location.strip());
+			URI application = URI.create(this.address);
+			return (java.util.Objects.equals(application.getScheme(), next.getScheme())
+					&& java.util.Objects.equals(application.getHost(), next.getHost())
+					&& (application.getPort() == next.getPort())) ? next : null;
+		} catch (IllegalArgumentException ex) {
+			return null;
+		}
 	}
 
 	/**

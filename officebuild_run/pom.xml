@@ -24,6 +24,18 @@
 			<groupId>net.officefloor.cloud</groupId>
 			<artifactId>officecloud_cloudformation</artifactId>
 		</dependency>
+		<!-- The database standing in for DSQL, its migrations and seed data -->
+		<dependency>
+			<groupId>net.officefloor.cloud</groupId>
+			<artifactId>officecloud_database</artifactId>
+			<exclusions>
+				<!-- The application's own, in its process -->
+				<exclusion>
+					<groupId>net.officefloor.persistence</groupId>
+					<artifactId>officejpa_hibernate</artifactId>
+				</exclusion>
+			</exclusions>
+		</dependency>
 		<!-- AWS Emulator, kept running, and its local function URL -->
 		<dependency>
 			<groupId>net.officefloor.cloud</groupId>
@@ -33,6 +45,35 @@
 		<dependency>
 			<groupId>software.amazon.awssdk</groupId>
 			<artifactId>cloudwatchlogs</artifactId>
+			<exclusions>
+				<exclusion>
+					<groupId>software.amazon.awssdk</groupId>
+					<artifactId>apache-client</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>software.amazon.awssdk</groupId>
+					<artifactId>netty-nio-client</artifactId>
+				</exclusion>
+			</exclusions>
+		</dependency>
+		<!-- The local mailbox of sign in by password, a stand in -->
+		<dependency>
+			<groupId>software.amazon.awssdk</groupId>
+			<artifactId>kms</artifactId>
+			<exclusions>
+				<exclusion>
+					<groupId>software.amazon.awssdk</groupId>
+					<artifactId>apache-client</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>software.amazon.awssdk</groupId>
+					<artifactId>netty-nio-client</artifactId>
+				</exclusion>
+			</exclusions>
+		</dependency>
+		<dependency>
+			<groupId>software.amazon.awssdk</groupId>
+			<artifactId>lambda</artifactId>
 			<exclusions>
 				<exclusion>
 					<groupId>software.amazon.awssdk</groupId>

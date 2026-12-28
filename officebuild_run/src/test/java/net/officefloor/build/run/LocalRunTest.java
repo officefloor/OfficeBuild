@@ -1,6 +1,7 @@
 package net.officefloor.build.run;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -30,8 +31,16 @@ import net.officefloor.cloud.cloudformation.AfterDeploymentContext;
 import net.officefloor.cloud.cloudformation.CloudFormationTemplate;
 import net.officefloor.cloud.cloudformation.ComponentDefinition;
 import net.officefloor.cloud.cloudformation.FrontDoor;
+import net.officefloor.cloud.cloudformation.LocalMessage;
+import net.officefloor.cloud.cloudformation.LocalStandInType;
 import net.officefloor.cloud.cloudformation.SeedType;
 import net.officefloor.cloud.cloudformation.SessionLookupType;
+import net.officefloor.cloud.database.DatabaseSeedType;
+import net.officefloor.cloud.database.DsqlDataSource;
+import net.officefloor.cloud.database.DsqlDeployment;
+import net.officefloor.cloud.database.MigrateDeploymentType;
+import net.officefloor.cloud.database.Migrations;
+import net.officefloor.cloud.database.local.LocalDatabase;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
@@ -66,6 +75,14 @@ public class LocalRunTest {
 				throw new IllegalArgumentException("Seed data broken.json key order-1 field total must be text");
 			}
 		}
+
+		@Override
+		public void save(Map<String, Object> settings, Path saved, AfterDeploymentContext context) {
+		}
+
+		@Override
+		public void restore(Map<String, Object> settings, Path saved, AfterDeploymentContext context) {
+		}
 	}
 
 	/**
@@ -87,11 +104,78 @@ public class LocalRunTest {
 	}
 
 	/**
+	 * Whether the stand in was closed once the application stopped.
+	 */
+	static volatile boolean isStandInClosed = false;
+
+	/**
+	 * Stand in for a service the emulator does not serve, answering its setting
+	 * on the application's origin.
+	 */
+	public static class TestStandIn implements LocalStandInType {
+
+		@Override
+		public String getType() {
+			return "local-run-test-stand-in";
+		}
+
+		@Override
+		public Started start(Map<String, Object> settings, Path seed, AfterDeploymentContext context) {
+			isStandInClosed = false;
+			String origin = context.getSetting(FrontDoor.ORIGIN_SETTING);
+			String answer = (String) settings.get("answer");
+			return new Started() {
+
+				@Override
+				public Map<String, com.sun.net.httpserver.HttpHandler> getRoutes() {
+					return Map.of("/.local/test/", (exchange) -> {
+						byte[] bytes = answer.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+						exchange.sendResponseHeaders(200, bytes.length);
+						try (java.io.OutputStream output = exchange.getResponseBody()) {
+							output.write(bytes);
+						}
+					});
+				}
+
+				@Override
+				public Map<String, String> getEnvironment() {
+					return Map.of("TEST_STAND_IN", origin + "/.local/test/");
+				}
+
+				@Override
+				public Optional<java.util.function.Supplier<List<LocalMessage>>> getMessages() {
+					return Optional.of(() -> List.of(new LocalMessage("1", LocalMessage.EMAIL, "ada@example.com", null,
+							"Hello", 1000, "Caught", null)));
+				}
+
+				@Override
+				public void close() {
+					isStandInClosed = true;
+				}
+			};
+		}
+	}
+
+	/**
 	 * Makes the application, one component, described as its build describes
 	 * it.
 	 */
 	private static RunDescription application(Path directory, boolean isFailOpen) throws Exception {
+		return application(directory, isFailOpen, null);
+	}
+
+	/**
+	 * Makes the application, with a database of these migrations when given.
+	 */
+	private static RunDescription application(Path directory, boolean isFailOpen, Map<String, Object> migrations)
+			throws Exception {
 		CloudFormationTemplate main = new CloudFormationTemplate();
+		if (migrations != null) {
+			DsqlDeployment.describe(main, "database", DsqlDataSource.ADMIN_USERNAME);
+			MigrateDeploymentType.describe(main, "database", DsqlDataSource.ADMIN_USERNAME,
+					Migrations.load(migrations));
+			DatabaseSeedType.describe(main, "database");
+		}
 		main.addResource("LogGroupApp", "AWS::Logs::LogGroup",
 				Map.of("LogGroupName", CloudFormationTemplate.sub("/aws/lambda/${AWS::StackName}-app")));
 		main.addResource("Table", "AWS::DynamoDB::Table",
@@ -99,6 +183,7 @@ public class LocalRunTest {
 						List.of(Map.of("AttributeName", "pk", "AttributeType", "S")), "KeySchema",
 						List.of(Map.of("AttributeName", "pk", "KeyType", "HASH"))));
 		main.seed("local-run-test", "local-run-test", Map.of());
+		main.localStandIn("local-run-test-stand-in", "local-run-test-stand-in", Map.of("answer", "Stood in"));
 		main.sessionLookup("local-run-test-sessions", "local-run-test-sessions", Map.of("cookie", "test_session"));
 		main.parameter(FrontDoor.ORIGIN_PARAMETER, "Address", FrontDoor.UNKNOWN_ORIGIN);
 		Map<String, Object> variables = new LinkedHashMap<>();
@@ -173,8 +258,16 @@ public class LocalRunTest {
 			// Given what Lambda gives it, reaching the emulator
 			assertEquals("Hello from /api/orders", get(run, "/api/orders"));
 			assertEquals("https://localhost:" + EMULATOR_PORT + " " + run.getAddress(), get(run, "/api/environment"));
+
+			// A stand in served on its origin, which the function reaches, trusting it
+			assertEquals("Stood in", get(run, "/.local/test/"));
+			assertEquals("Stood in", get(run, "/api/stand-in"));
 			assertTrue(lines.stream().anyMatch((line) -> line.startsWith("Opened with table run-test")),
 					lines.toString());
+
+			// Messages its stand ins catch, listed on its origin
+			assertEquals("{\"messages\":[{\"id\":\"1\",\"kind\":\"email\",\"to\":\"ada@example.com\",\"subject\":\"Hello\","
+					+ "\"sent\":1000,\"text\":\"Caught\"}]}", get(run, "/.local/messages/list.json"));
 
 			// Usage kept beside the prompt tried, naming it, and in the log group
 			get(run, "/api/alive");
@@ -197,9 +290,11 @@ public class LocalRunTest {
 			// Describes itself for others
 			String described = Files.readString(directory.resolve("work").resolve(LocalRun.RUN_FILE));
 			assertTrue(described.contains("\"logGroup\":\"/aws/lambda/run-test-app\""), described);
+			assertTrue(described.contains("\"messages\":\"/.local/messages/list.json\""), described);
 			assertTrue(Files.readString(directory.resolve("work").resolve(LocalRun.CERTIFICATE_FILE))
 					.startsWith("-----BEGIN CERTIFICATE-----"));
 		}
+		assertTrue(isStandInClosed, "Stand in closed as the application stops");
 		assertTrue(Files.exists(directory.resolve("work").resolve(LocalRun.RUN_FILE)),
 				"Kept once stopped, so usage can still be asked");
 
@@ -234,6 +329,69 @@ public class LocalRunTest {
 				() -> LocalRun.start(configuration(directory, true, null, new ArrayList<>())));
 		assertEquals(LocalRun.Status.APPLICATION_NOT_STARTED, failure.getStatus());
 		assertTrue(failure.getMessage().contains("Told to fail"), failure.getMessage());
+	}
+
+	@UsesAwsEmulatorTest
+	public void runsWithDatabase(@TempDir Path directory) throws Exception {
+		Map<String, Object> migrations = Map.of("V1__create_item.sql",
+				"CREATE TABLE item (id UUID PRIMARY KEY, name TEXT);", "V2__index_name.sql",
+				"CREATE INDEX ASYNC item_name ON item (name);");
+		Files.createDirectories(directory.resolve("seed/database"));
+		Files.writeString(directory.resolve("seed/database/items.sql"),
+				"INSERT INTO item (id, name) VALUES ('00000000-0000-0000-0000-000000000001', 'Tea');");
+		int databasePort = EMULATOR_PORT - LocalRun.DATABASE_PORT_OFFSET;
+		LocalDatabase.stop(databasePort);
+		List<String> progress = new ArrayList<>();
+		LocalRun.Configuration configuration = application(directory, false, migrations)
+				.configure(directory.resolve("work"), progress::add)
+				.emulator(AwsEmulator.getConfiguredMode(), EMULATOR_PORT).port(0);
+		try {
+			for (int run = 0; run < 2; run++) {
+				try (LocalRun started = LocalRun.start(configuration)) {
+
+					// Told where the database is
+					assertEquals("127.0.0.1:" + databasePort, get(started, "/api/database"));
+
+					// Migrated, then seeded, afresh for each run
+					try (java.sql.Connection connection = LocalDatabase
+							.ensureRunning(LocalDatabase.getConfiguredMode(), databasePort, Duration.ofSeconds(30),
+									(message) -> {
+									})
+							.getConnection()) {
+						java.sql.ResultSet rs = connection.createStatement().executeQuery("SELECT name FROM item");
+						assertTrue(rs.next(), "Seeded");
+						assertEquals("Tea", rs.getString(1));
+						assertFalse(rs.next(), "Seeded once: " + progress);
+						rs = connection.createStatement()
+								.executeQuery("SELECT 1 FROM pg_indexes WHERE indexname = 'item_name'");
+						assertTrue(rs.next(), "Index made without ASYNC");
+					}
+					assertTrue(progress.contains("Applied migration V2__index_name.sql"), progress.toString());
+				}
+				progress.clear();
+			}
+		} finally {
+			LocalDatabase.stop(databasePort);
+		}
+	}
+
+	@UsesAwsEmulatorTest
+	public void migrationNotApplied(@TempDir Path directory) throws Exception {
+		Map<String, Object> migrations = Map.of("V1__create_item.sql",
+				"CREATE TABLE item (id UUID PRIMARY KEY);\nALTER TABLE item ADD COLUMN name TEXT;");
+		int databasePort = EMULATOR_PORT - LocalRun.DATABASE_PORT_OFFSET;
+		try {
+			LocalRun.RunFailure failure = assertThrows(LocalRun.RunFailure.class,
+					() -> LocalRun.start(application(directory, false, migrations)
+							.configure(directory.resolve("work"), (message) -> {
+							}).emulator(AwsEmulator.getConfiguredMode(), EMULATOR_PORT).port(0)));
+			assertEquals(LocalRun.Status.MIGRATION_NOT_APPLIED, failure.getStatus());
+			assertEquals("migration_refused", failure.getReason());
+			assertTrue(failure.getMessage().startsWith("Migration V1__create_item.sql on line 2 holds more than one"),
+					failure.getMessage());
+		} finally {
+			LocalDatabase.stop(databasePort);
+		}
 	}
 
 	@UsesAwsEmulatorTest

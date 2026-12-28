@@ -138,10 +138,10 @@ public class DeployMojoTest {
 		git(base, "add", "README.md");
 		git(base, "-c", "user.name=Person", "-c", "user.email=person@example.com", "commit", "-q", "-m", "First");
 
-		// Nowhere to push until the operations stack is made
+		// Nowhere to push until the repository is made
 		List<String> infos = new ArrayList<>();
 		assertThrows(MojoFailureException.class, () -> push(base, emulatorAccess(), infos).execute());
-		assertTrue(answer(infos).startsWith("OFFICEBUILD_PUSH {\"status\":\"not_set_up\""), answer(infos));
+		assertTrue(answer(infos).startsWith("OFFICEBUILD_PUSH {\"status\":\"gone\""), answer(infos));
 
 		new net.officefloor.build.deployer.Deployer(new net.officefloor.build.deployer.Deployer.Configuration(base,
 				"push-goal-test", Region.US_EAST_1, emulatorAccess())).ensureOperations("1.0.0",
@@ -149,8 +149,7 @@ public class DeployMojoTest {
 		try {
 			infos.clear();
 			assertDoesNotThrow(() -> push(base, emulatorAccess(), infos).execute());
-			assertEquals("OFFICEBUILD_PUSH {\"status\":\"pushed\",\"repository\":\"push-goal-test-operations\"}",
-					answer(infos));
+			assertEquals("OFFICEBUILD_PUSH {\"status\":\"pushed\"}", answer(infos));
 
 			// Fetched, as where it is kept, with a branch not kept found missing
 			infos.clear();
@@ -182,13 +181,32 @@ public class DeployMojoTest {
 			infos.clear();
 			assertThrows(MojoFailureException.class, () -> push(base, emulatorAccess(), infos).execute());
 			assertTrue(answer(infos).startsWith("OFFICEBUILD_PUSH {\"status\":\"rejected\""), answer(infos));
+
+			// Another branch pushed, deleted, and again when no longer there
+			git(base, "branch", "release");
+			infos.clear();
+			PushMojo release = push(base, emulatorAccess(), infos);
+			release.branch = "release";
+			assertDoesNotThrow(() -> release.execute());
+			assertEquals("OFFICEBUILD_PUSH {\"status\":\"pushed\"}", answer(infos));
+			for (int i = 0; i < 2; i++) {
+				infos.clear();
+				PushMojo delete = push(base, emulatorAccess(), infos);
+				delete.branch = "release";
+				delete.delete = true;
+				assertDoesNotThrow(() -> delete.execute());
+				assertEquals("OFFICEBUILD_PUSH {\"status\":\"deleted\"}", answer(infos));
+			}
+			fetch.branch = "release";
+			assertDoesNotThrow(() -> fetch.execute());
+			assertTrue(fetched.get().startsWith("OFFICEBUILD_FETCH {\"status\":\"not_found\""), fetched.get());
 		} finally {
 			removeOperations("push-goal-test");
 		}
 	}
 
 	/**
-	 * Removes the operations stack, and its repository, which it keeps.
+	 * Removes the operations stack, and the repository, which no stack holds.
 	 */
 	private static void removeOperations(String application) throws Exception {
 		try (software.amazon.awssdk.services.cloudformation.CloudFormationClient cloudFormation = emulator
@@ -229,12 +247,15 @@ public class DeployMojoTest {
 			// Made, then nothing to do
 			mojo.setUp = true;
 			assertDoesNotThrow(() -> mojo.execute());
-			assertTrue(answer.get().startsWith("OFFICEBUILD_OPERATIONS {\"set_up\":\"made\",\"status\":\"current\""),
+			assertTrue(answer.get().startsWith(
+					"OFFICEBUILD_OPERATIONS {\"repository\":\"made\",\"set_up\":\"made\",\"status\":\"current\""),
 					answer.get());
 			assertDoesNotThrow(() -> mojo.execute());
 			assertTrue(answer.get().startsWith("OFFICEBUILD_OPERATIONS {\"set_up\":\"unchanged\",\"status\":\"current\""),
 					answer.get());
 			assertTrue(answer.get().contains("\"narrow_role\":\"arn:aws:iam::000000000000:role/"), answer.get());
+			assertTrue(answer.get().contains("\"status\":\"current\",\"version\":2,\"application\":\"operations-goal-test\",\"region\":\"us-east-1\""),
+					answer.get());
 
 			// A commit not yet run, then a run started
 			mojo.setUp = false;
@@ -246,6 +267,18 @@ public class DeployMojoTest {
 			assertDoesNotThrow(() -> mojo.execute());
 			assertTrue(answer.get().contains("\"started\":true,\"run\":\""), answer.get());
 			assertFalse(answer.get().contains("\"run\":\"none\""), answer.get());
+
+			// A run started naming a commit of the release branch is that commit's
+			git(base, "init", "-q", "-b", "release");
+			Files.writeString(base.resolve("README.md"), "Shop");
+			git(base, "add", "README.md");
+			git(base, "-c", "user.name=Person", "-c", "user.email=person@example.com", "commit", "-q", "-m", "First");
+			new net.officefloor.build.deployer.Deployer(new net.officefloor.build.deployer.Deployer.Configuration(base,
+					"operations-goal-test", Region.US_EAST_1, emulatorAccess())).push(base, "release");
+			mojo.commit = git(base, "rev-parse", "HEAD");
+			assertDoesNotThrow(() -> mojo.execute());
+			assertTrue(answer.get().contains("\"started\":true,\"run\":\""), answer.get());
+			assertFalse(answer.get().contains("\"run\":\"none\""), "Run of the commit named: " + answer.get());
 		} finally {
 			removeOperations("operations-goal-test");
 		}
@@ -392,7 +425,7 @@ public class DeployMojoTest {
 		mojo.application = "port-goal-test";
 		mojo.emulatorPort = emulator.getPort();
 		assertThrows(MojoFailureException.class, () -> mojo.execute());
-		assertTrue(answer(infos).startsWith("OFFICEBUILD_PUSH {\"status\":\"not_set_up\""), answer(infos));
+		assertTrue(answer(infos).startsWith("OFFICEBUILD_PUSH {\"status\":\"gone\""), answer(infos));
 	}
 
 	@Test
@@ -449,12 +482,13 @@ public class DeployMojoTest {
 		return infos.stream().filter((info) -> info.startsWith(PushMojo.ANSWER_LINE)).findFirst().orElseThrow();
 	}
 
-	private static void git(Path folder, String... arguments) throws Exception {
+	private static String git(Path folder, String... arguments) throws Exception {
 		List<String> command = new ArrayList<>(List.of("git"));
 		command.addAll(List.of(arguments));
 		Process process = new ProcessBuilder(command).directory(folder.toFile()).redirectErrorStream(true).start();
 		String output = new String(process.getInputStream().readAllBytes());
 		assertEquals(0, process.waitFor(), output);
+		return output.strip();
 	}
 
 	@Test
@@ -553,20 +587,50 @@ public class DeployMojoTest {
 							s3.headObject((request) -> request.bucket(bucket).key("index.html")).contentType());
 				}
 			}
+
+			// Not confirmed, so only listed, with the warning
+			List<String> said = new java.util.ArrayList<>();
+			DestroyMojo listing = destroy(base, null);
+			listing.setLog(new org.apache.maven.plugin.logging.SystemStreamLog() {
+				@Override
+				public void info(CharSequence content) {
+					said.add(content.toString());
+				}
+
+				@Override
+				public void warn(CharSequence content) {
+					said.add(content.toString());
+				}
+			});
+			listing.execute();
+			assertTrue(said.containsAll(DestroyMojo.WARNING), said.toString());
+			assertTrue(said.stream().anyMatch((line) -> line.startsWith(DestroyMojo.ANSWER_LINE + "{\"status\":\"confirm_needed\"")),
+					said.toString());
+			try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
+				assertEquals(1, cloudFormation.describeStacks((request) -> request.stackName("goal-test")).stacks().size(),
+						"Nothing removed");
+			}
 		} finally {
-			DestroyMojo destroy = new DestroyMojo();
-			destroy.baseDirectory = base.toFile();
-			destroy.environment = "production";
-			destroy.application = "goal-test";
-			destroy.region = "us-east-1";
-			destroy.access = emulatorAccess();
-			destroy.execute();
+			destroy(base, "goal-test").execute();
 		}
 		try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
 			assertFalse(cloudFormation.listStacks().stackSummaries().stream()
 					.filter((summary) -> !summary.stackStatusAsString().equals("DELETE_COMPLETE"))
 					.anyMatch((summary) -> summary.stackName().startsWith("goal-test")), "Removed");
 		}
+	}
+
+	private static DestroyMojo destroy(Path base, String confirm) {
+		DestroyMojo destroy = new DestroyMojo();
+		destroy.baseDirectory = base.toFile();
+		destroy.environment = "production";
+		destroy.application = "goal-test";
+		destroy.region = "us-east-1";
+		destroy.confirm = confirm;
+		destroy.access = emulatorAccess();
+		destroy.waits = (takeDown) -> takeDown.waits(java.time.Duration.ZERO, java.time.Duration.ofMillis(100),
+				java.time.Duration.ofMinutes(2));
+		return destroy;
 	}
 
 }

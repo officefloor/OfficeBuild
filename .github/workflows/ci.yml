@@ -1,7 +1,9 @@
 name: CI
 
 # Builds and tests on every push to main and every pull request, as
-# test-local.sh does on this computer. The parts this repository depends on are
+# test-local.sh does on this computer. Also daily, as the template moves forward
+# on its own with Dependabot, so a shared version it moved past the platform's,
+# such as Playwright, is found here, before the platform is released. The parts this repository depends on are
 # built from their main branches first, as OfficeBootstrap's build-all.sh does.
 # Branch protection on main requires this to pass, so Dependabot's updates are
 # merged only once tested (dependabot-auto-merge.yml).
@@ -10,6 +12,9 @@ on:
   push:
     branches: [ main ]
   pull_request:
+  schedule:
+    # 09:00 in Perth, after the template's Dependabot updates of 06:00 are merged
+    - cron: '0 1 * * *'
   workflow_dispatch:
 
 permissions:
@@ -23,6 +28,10 @@ jobs:
   build:
     name: Build and test
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Says CI passed, on a commit a release made
+      statuses: write
     steps:
 
     - name: Check out OfficeBuild
@@ -35,6 +44,12 @@ jobs:
       with:
         repository: officefloor/OfficeCloud
         path: OfficeCloud
+
+    - name: Check out OfficeAuthentication
+      uses: actions/checkout@v7
+      with:
+        repository: officefloor/OfficeAuthentication
+        path: OfficeAuthentication
 
     - name: Check out OfficeTemplate
       uses: actions/checkout@v7
@@ -75,7 +90,7 @@ jobs:
     # build-all.sh, as some tests use parts built after their own
     - name: Build the parts, as build-all.sh does
       run: |
-        for PART in OfficeCloud OfficeTemplate OfficeBuild; do
+        for PART in OfficeCloud OfficeAuthentication OfficeTemplate OfficeBuild; do
           echo "::group::Build $PART"
           "./$PART/build-local.sh"
           echo "::endgroup::"
@@ -83,3 +98,15 @@ jobs:
 
     - name: Test OfficeBuild
       run: ./OfficeBuild/test-local.sh
+
+    # main's protection does not count a run started by a workflow, as a release
+    # starts this on its own commit. So its pass is said on the commit, last, only
+    # once all above passed. See .github/to-main.sh
+    - name: Say this passed, for main's protection
+      if: github.event_name == 'workflow_dispatch'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" --silent \
+          -f state=success -f context="Build and test" -f description="CI passed" \
+          -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

@@ -3,7 +3,9 @@
 // whatever they test, as Playwright knows how many there are from the start.
 // OfficeBuild names it in PW_TEST_REPORTER, beside the reporters the tests
 // configure, and gives the file to write in OFFICEBUILD_BLACK_BOX_PROGRESS and the
-// run in OFFICEBUILD_TEST_RUN.
+// run in OFFICEBUILD_TEST_RUN. Given OFFICEBUILD_STOP_AT_FAILURE, it stops the
+// tests once one fails, as when they run against the code from before the change,
+// where one failing already shows they notice it.
 'use strict';
 
 const fs = require('fs');
@@ -12,6 +14,8 @@ class TestProgressReporter {
 	constructor() {
 		this.file = process.env.OFFICEBUILD_BLACK_BOX_PROGRESS;
 		this.run = process.env.OFFICEBUILD_TEST_RUN || '';
+		this.stopAtFailure = process.env.OFFICEBUILD_STOP_AT_FAILURE === 'true';
+		this.stopping = false;
 		this.total = 0;
 		// The last result of each test, as a test retried ends more than once
 		this.results = new Map();
@@ -27,8 +31,18 @@ class TestProgressReporter {
 	}
 
 	onTestEnd(test, result) {
+		if (this.stopping) {
+			// Cut short as the tests were stopped, so says nothing
+			return;
+		}
 		this.results.set(test.id, result.status);
 		this.write('running');
+		const failed = result.status !== 'skipped' && result.status !== test.expectedStatus;
+		if (this.stopAtFailure && failed && result.retry >= test.retries) {
+			// As a person pressing Ctrl and C, so Playwright closes its browser, then ends as not passed
+			this.stopping = true;
+			process.kill(process.pid, 'SIGINT');
+		}
 	}
 
 	onEnd(result) {

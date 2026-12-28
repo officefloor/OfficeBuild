@@ -48,7 +48,8 @@ public class WebQuality {
 	/**
 	 * The checker's files.
 	 */
-	public static final List<String> FILES = List.of("quality.js", "coverage.js", "package.json", "pnpm-lock.yaml");
+	public static final List<String> FILES = List.of("quality.js", "coverage.js", "migrations.js", "package.json",
+			"pnpm-lock.yaml");
 
 	/**
 	 * The checker's script.
@@ -67,6 +68,11 @@ public class WebQuality {
 	 * Works out which lines the tests ran.
 	 */
 	private static final String COVERAGE_SCRIPT = "coverage.js";
+
+	/**
+	 * Checks the database's migrations hold only what Aurora DSQL accepts.
+	 */
+	private static final String MIGRATIONS_SCRIPT = "migrations.js";
 
 	/**
 	 * Lines of output given when the checker could not check.
@@ -208,17 +214,36 @@ public class WebQuality {
 	 * @throws InterruptedException If interrupted checking.
 	 */
 	public Answer check(Path root, Path frontEnd) throws IOException, InterruptedException {
-		Path folder = frontEnd.toAbsolutePath().normalize();
+		return this.run(root, frontEnd, SCRIPT, "The front end", "The front end's checker");
+	}
+
+	/**
+	 * Checks the database's migrations hold only what Aurora DSQL accepts, with
+	 * AWS's dsql-lint, each as the one transaction Flyway runs it in.
+	 *
+	 * @param root       Application's folder, which the files are relative to.
+	 * @param migrations Folder of the migrations.
+	 * @return {@link Answer}, formatting nothing.
+	 * @throws IOException          If they could not be checked.
+	 * @throws InterruptedException If interrupted checking.
+	 */
+	public Answer migrations(Path root, Path migrations) throws IOException, InterruptedException {
+		return this.run(root, migrations, MIGRATIONS_SCRIPT, "The migrations", "The migrations' checker");
+	}
+
+	private Answer run(Path root, Path checked, String script, String what, String checker)
+			throws IOException, InterruptedException {
+		Path folder = checked.toAbsolutePath().normalize();
 		Path from = root.toAbsolutePath().normalize();
 		String prefix = folder.startsWith(from) && !folder.equals(from)
 				? from.relativize(folder).toString().replace('\\', '/') + "/"
 				: "";
 		List<String> output = new ArrayList<>();
 		int exit = this.commands.run(folder,
-				List.of("node", this.installed.resolve(SCRIPT).toAbsolutePath().toString(), folder.toString()),
+				List.of("node", this.installed.resolve(script).toAbsolutePath().toString(), folder.toString()),
 				output::add);
 		if ((exit != 0) && (exit != 1)) {
-			throw new IOException("The front end could not be checked: " + tail(output));
+			throw new IOException(what + " could not be checked: " + tail(output));
 		}
 		List<String> formatted = new ArrayList<>();
 		List<Problem> problems = new ArrayList<>();
@@ -236,7 +261,7 @@ public class WebQuality {
 			}
 		}
 		if ((exit == 1) && problems.isEmpty()) {
-			throw new IOException("The front end's checker failed without saying why: " + tail(output));
+			throw new IOException(checker + " failed without saying why: " + tail(output));
 		}
 		return new Answer(formatted, problems, more);
 	}

@@ -129,6 +129,14 @@ public class RunMojo extends AbstractMojo {
 	File requests;
 
 	/**
+	 * Serves the application as deployed to AWS Emulator, at this address, in
+	 * place of deploying it, as a stand in for its hosting, which AWS Emulator
+	 * lacks. Nothing deployed is changed. Never for AWS.
+	 */
+	@Parameter(property = "officebuild.served")
+	String served;
+
+	/**
 	 * Directory of the project.
 	 */
 	@Parameter(defaultValue = "${project.basedir}", readonly = true)
@@ -171,7 +179,12 @@ public class RunMojo extends AbstractMojo {
 		if (this.requests != null) {
 			configuration.requests(this.requests.toPath().toAbsolutePath());
 		}
-		configuration.usage(usage).emulator(mode, this.emulatorPort).port(this.port).debug(this.debugPort)
+		if ((this.served != null) && !this.served.isBlank()) {
+			configuration.served(this.served);
+		} else {
+			configuration.usage(usage);
+		}
+		configuration.emulator(mode, this.emulatorPort).port(this.port).debug(this.debugPort)
 				.lines((line) -> getLog().info("[" + this.application + "] " + line));
 
 		// Run, finding the seed types and work in the modules the application uses

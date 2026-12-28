@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.URI;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -32,6 +33,7 @@ import software.amazon.awssdk.awscore.client.builder.AwsClientBuilder;
 import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.ChangeSetType;
 
 /**
  * Tests the {@link Deployer} deploying to AWS Emulator to run the application
@@ -68,6 +70,18 @@ public class DeployLocallyTest {
 		public void load(Map<String, Object> settings, Path seed, AfterDeploymentContext context) {
 			seen.put("seed", seed.toString());
 			seen.put("table", context.getSetting((String) settings.get("Setting")));
+		}
+
+		@Override
+		public void save(Map<String, Object> settings, Path saved, AfterDeploymentContext context) {
+			seen.put("saved", saved.toString());
+			seen.put("saved table", context.getSetting((String) settings.get("Setting")));
+		}
+
+		@Override
+		public void restore(Map<String, Object> settings, Path saved, AfterDeploymentContext context) {
+			seen.put("restored", saved.toString());
+			seen.put("restored table", context.getSetting((String) settings.get("Setting")));
 		}
 	}
 
@@ -126,9 +140,16 @@ public class DeployLocallyTest {
 
 	private static Deployer deployer(Path directory, CloudFormationTemplate application, List<String> progress)
 			throws Exception {
+		return deployer(directory, application, progress, (configuration) -> {
+		});
+	}
+
+	private static Deployer deployer(Path directory, CloudFormationTemplate application, List<String> progress,
+			java.util.function.Consumer<Deployer.Configuration> configure) throws Exception {
 		Path deployment = directory.resolve("deployment");
 		ApplicationAssembly.write(application, List.of("app"), deployment);
-		return new Deployer(new Deployer.Configuration(deployment, APPLICATION, Region.US_EAST_1, new AwsAccess() {
+		Deployer.Configuration configuration = new Deployer.Configuration(deployment, APPLICATION, Region.US_EAST_1,
+				new AwsAccess() {
 
 			@Override
 			public <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C> B configure(B builder,
@@ -145,7 +166,61 @@ public class DeployLocallyTest {
 			public software.amazon.awssdk.auth.credentials.AwsCredentialsProvider getCredentials() {
 				return emulator.getCredentialsProvider();
 			}
-		}).progress(progress::add).timing(Duration.ofMillis(100), Duration.ofMinutes(2)));
+		}).progress(progress::add).timing(Duration.ofMillis(100), Duration.ofMinutes(2));
+		configure.accept(configuration);
+		return new Deployer(configuration);
+	}
+
+	@UsesAwsEmulatorTest
+	public void makesUpProvidedSecrets(@TempDir Path directory) throws Exception {
+		CloudFormationTemplate application = application();
+		application.secretsPath("/officecloud/local-test");
+		application.requireSecret("cognito.provider.google.client_secret",
+				CloudFormationTemplate.SecretSource.PROVIDED, "Google's client secret",
+				CloudFormationTemplate.LocalSecret.TEXT);
+		application.requireSecret("cognito.provider.apple.private_key", CloudFormationTemplate.SecretSource.PROVIDED,
+				"Apple's key", CloudFormationTemplate.LocalSecret.EC_PRIVATE_KEY);
+		List<String> progress = new ArrayList<>();
+		Path seed = directory.resolve("seed");
+		deployer(directory, application, progress).deployLocally(ORIGIN, seed);
+		String secret = parameter("/officecloud/local-test/cognito.provider.google.client_secret");
+		assertTrue(secret.startsWith("local-"), "Made up");
+		assertTrue(parameter("/officecloud/local-test/cognito.provider.apple.private_key")
+				.startsWith("-----BEGIN PRIVATE KEY-----\n"));
+		assertTrue(progress.stream().noneMatch((line) -> line.contains(secret)), "Value never told");
+
+		// A new one each run, so nothing is kept between runs
+		deployer(directory, application, progress).deployLocally(ORIGIN, seed);
+		assertFalse(secret.equals(parameter("/officecloud/local-test/cognito.provider.google.client_secret")));
+
+		// One the component can not make up is still needed
+		application.requireSecret("payment.key", CloudFormationTemplate.SecretSource.PROVIDED, "The payment key");
+		IllegalStateException missing = assertThrows(IllegalStateException.class,
+				() -> deployer(directory, application, progress).deployLocally(ORIGIN, seed));
+		assertTrue(missing.getMessage().contains("payment.key"), missing.getMessage());
+	}
+
+	private static String parameter(String name) {
+		try (software.amazon.awssdk.services.ssm.SsmClient ssm = emulator
+				.client(software.amazon.awssdk.services.ssm.SsmClient.builder())) {
+			return ssm.getParameter((request) -> request.name(name).withDecryption(true)).parameter().value();
+		}
+	}
+
+	@UsesAwsEmulatorTest
+	public void savesThenRestoresEachPartsData(@TempDir Path directory) throws Exception {
+		List<String> progress = new ArrayList<>();
+		Deployer deployer = deployer(directory, application(), progress);
+		deployer.deployLocally(ORIGIN, directory.resolve("seed"));
+		String table = seen.get("table");
+		Path saved = directory.resolve("saved");
+		deployer.saveData(saved);
+		assertEquals(saved.resolve(Deployer.SAVED_DATA).toString(), seen.get("saved"));
+		assertEquals(table, seen.get("saved table"), "Saved from what is deployed");
+		assertEquals(new Deployer.Saved(false, true), Deployer.saved(saved));
+		deployer.restoreData(saved, (name) -> Optional.empty());
+		assertEquals(saved.resolve(Deployer.SAVED_DATA).toString(), seen.get("restored"));
+		assertEquals(table, seen.get("restored table"), "Restored into what is deployed");
 	}
 
 	@UsesAwsEmulatorTest
@@ -179,6 +254,78 @@ public class DeployLocallyTest {
 		assertEquals(seed.toString(), seen.get("seed"));
 		assertEquals(table, seen.get("table"));
 		assertTrue(progress.contains("Leaving out EdgeFirst, as it is all hosting"), progress.toString());
+	}
+
+	@UsesAwsEmulatorTest
+	public void servesAsDeployedAtItsAddress(@TempDir Path directory) throws Exception {
+		String live = "http://localhost:18080";
+		List<String> progress = new ArrayList<>();
+		Path code = directory.resolve("app.zip");
+		Files.write(code, new byte[] { 'P', 'K', 3, 4, 1, 2, 3 });
+		Deployer deployer = deployer(directory, application(), progress,
+				(configuration) -> configuration.artifact("app", code).emulatorAddress(live + "/"));
+		try {
+
+			// Deployed for the address it is served at, which is its own
+			Deployer.Result result = deployer.deploy();
+			assertEquals(Optional.of(live), result.getAddress());
+			assertEquals(live, deployer.deployed(false).address());
+
+			// Served as deployed: nothing deployed again, and no seed data
+			seen.clear();
+			Path seed = directory.resolve("seed");
+			Deployer.LocalResult served = deployer.serveDeployed(seed);
+			assertEquals("app.Handler::handleRequest", served.getFunction().getHandler());
+			assertEquals(live, served.getFunction().getEnvironment().get("OFFICECLOUD_ORIGIN"));
+			assertTrue(served.getFunction().getEnvironment().get("TABLE").startsWith(APPLICATION));
+			assertTrue(seen.isEmpty(), "No seed data loaded: " + seen);
+			assertTrue(progress.contains("Serving " + APPLICATION + " as deployed, at " + live), progress.toString());
+		} finally {
+			deployer.destroy();
+		}
+
+		// Never once removed
+		IllegalStateException notDeployed = assertThrows(IllegalStateException.class,
+				() -> deployer.serveDeployed(directory.resolve("seed")));
+		assertEquals(APPLICATION + " is not deployed. Deploy it first", notDeployed.getMessage());
+	}
+
+	@UsesAwsEmulatorTest
+	public void carriesOnFromAChangeSetNeverRun(@TempDir Path directory) throws Exception {
+		List<String> progress = new ArrayList<>();
+		Deployer deployer = deployer(directory, application(), progress);
+		deployer.destroy();
+
+		// A run stopped once its change set was made, before running it, leaves
+		// the stack in review, which never changes by itself
+		leftInReview();
+
+		// Removed at once, never waited for
+		long started = System.currentTimeMillis();
+		deployer.destroy();
+		assertTrue(System.currentTimeMillis() - started < 60_000, "Not waited for");
+
+		// Nor waited for when deployed over
+		leftInReview();
+		started = System.currentTimeMillis();
+		Deployer.LocalResult result = deployer.deployLocally(ORIGIN, directory.resolve("seed"));
+		assertTrue(System.currentTimeMillis() - started < 60_000, "Not waited for");
+		assertTrue(result.getFunction().getEnvironment().get("TABLE").startsWith(APPLICATION));
+		assertTrue(progress.contains("Removing " + APPLICATION + ", which failed to be created"), progress.toString());
+	}
+
+	/**
+	 * Makes the application's change set without running it, as a run stopped
+	 * part way leaves it.
+	 */
+	private static void leftInReview() {
+		try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder())) {
+			cloudFormation.createChangeSet((request) -> request.stackName(APPLICATION).changeSetName("stopped")
+					.changeSetType(ChangeSetType.CREATE)
+					.templateBody("{\"Resources\":{\"Topic\":{\"Type\":\"AWS::SNS::Topic\"}}}"));
+			assertEquals("REVIEW_IN_PROGRESS", cloudFormation.describeStacks((request) -> request.stackName(APPLICATION))
+					.stacks().get(0).stackStatusAsString());
+		}
 	}
 
 	@UsesAwsEmulatorTest

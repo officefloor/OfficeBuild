@@ -214,6 +214,105 @@ public class OfficeBuildToolsTest {
 		}
 	}
 
+	/**
+	 * Maven holding its first build until let go, recording what it is asked.
+	 */
+	private static class HeldMaven implements Maven {
+
+		private final java.util.concurrent.CountDownLatch building = new java.util.concurrent.CountDownLatch(1);
+
+		private final java.util.concurrent.CountDownLatch letGo = new java.util.concurrent.CountDownLatch(1);
+
+		private final java.util.concurrent.atomic.AtomicInteger builds = new java.util.concurrent.atomic.AtomicInteger();
+
+		private final java.util.concurrent.atomic.AtomicInteger starts = new java.util.concurrent.atomic.AtomicInteger();
+
+		@Override
+		public int run(Path folder, List<String> arguments, Map<String, String> environment,
+				java.util.function.Consumer<String> output) throws InterruptedException {
+			this.builds.incrementAndGet();
+			this.building.countDown();
+			this.letGo.await();
+			return 0;
+		}
+
+		@Override
+		public Started start(Path folder, List<String> arguments, Map<String, String> environment,
+				java.util.function.Consumer<String> output) {
+			this.starts.incrementAndGet();
+			throw new IllegalStateException("Not started, as what it starts from is being built");
+		}
+	}
+
+	@Test
+	public void buildStopsWhatIsBeingStarted() throws Exception {
+		HeldMaven maven = new HeldMaven();
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+		java.util.concurrent.ExecutorService threads = java.util.concurrent.Executors.newCachedThreadPool();
+		try {
+			java.util.concurrent.Future<OfficeBuildTools.Outcome> running = threads
+					.submit(() -> tools.run(null, null, null, Map.of(), (message) -> {
+					}));
+			assertTrue(maven.building.await(10, java.util.concurrent.TimeUnit.SECONDS));
+
+			// The AI builds while the run is still building, so before anything runs
+			java.util.concurrent.CountDownLatch told = new java.util.concurrent.CountDownLatch(1);
+			java.util.concurrent.Future<OfficeBuildTools.Outcome> build = threads
+					.submit(() -> tools.build(false, Map.of(), (message) -> {
+						if ("Stopping the application, to build it".equals(message)) {
+							told.countDown();
+						}
+					}));
+			assertTrue(told.await(10, java.util.concurrent.TimeUnit.SECONDS), "Stops the one being started");
+			while (tools.isBeingRun()) {
+				Thread.sleep(10); // stopped just after it is told
+			}
+			maven.letGo.countDown();
+
+			// Stopped, rather than failing as the build takes away what it starts from
+			assertEquals("stopped",
+					running.get(10, java.util.concurrent.TimeUnit.SECONDS).getDetails().get("status"));
+			assertTrue(build.get(10, java.util.concurrent.TimeUnit.SECONDS).isSuccess());
+			assertEquals(0, maven.starts.get(), "Never started");
+		} finally {
+			maven.letGo.countDown();
+			threads.shutdownNow();
+		}
+	}
+
+	@Test
+	public void stoppedWhileWaitingBuildsNothing() throws Exception {
+		HeldMaven maven = new HeldMaven();
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+		java.util.concurrent.ExecutorService threads = java.util.concurrent.Executors.newCachedThreadPool();
+		try {
+			java.util.concurrent.Future<OfficeBuildTools.Outcome> build = threads
+					.submit(() -> tools.build(false, Map.of(), (message) -> {
+					}));
+			assertTrue(maven.building.await(10, java.util.concurrent.TimeUnit.SECONDS));
+
+			// Run while the AI builds, so waits for it, then is stopped
+			java.util.concurrent.Future<OfficeBuildTools.Outcome> running = threads
+					.submit(() -> tools.run(null, null, null, Map.of(), (message) -> {
+					}));
+			long end = System.currentTimeMillis() + 10_000;
+			while (!tools.isBeingRun() && (System.currentTimeMillis() < end)) {
+				Thread.sleep(10);
+			}
+			assertTrue(tools.isBeingRun());
+			tools.stop();
+			maven.letGo.countDown();
+			assertEquals("stopped",
+					running.get(10, java.util.concurrent.TimeUnit.SECONDS).getDetails().get("status"));
+			assertTrue(build.get(10, java.util.concurrent.TimeUnit.SECONDS).isSuccess());
+			assertEquals(1, maven.builds.get(), "Only the AI's build, as another would rewrite what a later run starts from");
+			assertEquals(0, maven.starts.get(), "Never started");
+		} finally {
+			maven.letGo.countDown();
+			threads.shutdownNow();
+		}
+	}
+
 	@Test
 	public void stopWhileStarting() throws Exception {
 
@@ -302,6 +401,41 @@ public class OfficeBuildToolsTest {
 	}
 
 	@Test
+	public void buildsOnlyTheMigrationsThere() throws Exception {
+		// A migration taken away, which Maven left built from before
+		Path migrations = this.folder.resolve("app/src/main/resources/db/migration");
+		Files.createDirectories(migrations);
+		Files.writeString(migrations.resolve("V6__add_gift_card.sql"), "INSERT INTO product (id) VALUES ('4');");
+		Path built = this.folder.resolve("app").resolve(OfficeBuildTools.BUILT_MIGRATIONS);
+		Files.createDirectories(built);
+		Files.writeString(built.resolve("V4__add_gift_card.sql"), "INSERT INTO product (id) VALUES ('4');");
+		Files.writeString(built.resolve("V6__add_gift_card.sql"), "INSERT INTO product (id) VALUES ('4');");
+
+		// Running only what was built leaves it, as nothing builds it again
+		List<Boolean> isBuiltThere = new ArrayList<>();
+		RecordedMaven maven = new RecordedMaven() {
+			@Override
+			public int run(Path folder, List<String> arguments, Map<String, String> environment,
+					java.util.function.Consumer<String> output) {
+				isBuiltThere.add(Files.exists(built.resolve("V4__add_gift_card.sql")));
+				return super.run(folder, arguments, environment, output);
+			}
+		};
+		maven.answer(0).answer(0, "[INFO] OFFICEBUILD_RUN {\"status\":\"running\",\"address\":\"https://localhost:8443\"}");
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+		assertTrue(tools.run(null, null, null, Map.of(), this.progress::add).isSuccess());
+		assertEquals(List.of(false), isBuiltThere, "Gone before Maven builds, so it is never run");
+		assertTrue(Files.exists(migrations.resolve("V6__add_gift_card.sql")), "The migrations themselves kept");
+		tools.stop();
+
+		// Nor checked
+		Files.createDirectories(built);
+		Files.writeString(built.resolve("V4__add_gift_card.sql"), "INSERT INTO product (id) VALUES ('4');");
+		assertTrue(tools.check(false, null, Map.of(), null, this.progress::add).isSuccess());
+		assertEquals(List.of(false, false), isBuiltThere);
+	}
+
+	@Test
 	public void usageAnswered() throws Exception {
 		RecordedMaven maven = new RecordedMaven().answer(0, "[INFO] OFFICEBUILD_USAGE {\"status\":\"answered\","
 				+ "\"rows\":[{\"usage\":\"page\",\"count(*)\":\"2\"}]}");
@@ -323,6 +457,133 @@ public class OfficeBuildToolsTest {
 		assertFalse(outcome.isSuccess());
 		assertEquals("not_run", outcome.getDetails().get("status"));
 		assertEquals("The application has not been run. Run it first", outcome.getMessage());
+	}
+
+	@Test
+	public void costsOnTheBillingPage() throws Exception {
+		Path file = this.folder.resolve("costs.json");
+		Files.writeString(file, "{\"status\":\"billing_page\",\"address\":\"https://settings.aws.com/billing\","
+				+ "\"read\":\"2026-12-15T09:00:00Z\"}");
+		RecordedMaven maven = new RecordedMaven();
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords).costsFile(file)
+				.costs();
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals("billing_page", outcome.getDetails().get("status"));
+		assertEquals("https://settings.aws.com/billing", outcome.getDetails().get("address"));
+		assertTrue(outcome.getMessage().contains("https://settings.aws.com/billing"), outcome.getMessage());
+		assertEquals(0, maven.arguments.size(), "AWS never asked");
+	}
+
+	@Test
+	public void costsOfTheBudget() throws Exception {
+		Path file = this.folder.resolve("costs.json");
+		RecordedMaven maven = new RecordedMaven();
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords).costsFile(file);
+		for (String status : new String[] { "read", "no_budget" }) {
+			Files.writeString(file, "{\"status\":\"" + status + "\",\"account\":\"123456789012\",\"spent\":\"3.22\"}");
+			OfficeBuildTools.Outcome outcome = tools.costs();
+			assertTrue(outcome.isSuccess(), outcome.getMessage());
+			assertEquals(Map.of("status", status, "spent", "3.22"), outcome.getDetails(), "The account never given");
+		}
+		assertEquals(0, maven.arguments.size(), "AWS never asked");
+	}
+
+	@Test
+	public void readsTheCosts() throws Exception {
+		RecordedMaven maven = new RecordedMaven().answer(0, "[INFO] OFFICEBUILD_COSTS {\"status\":\"billing_page\","
+				+ "\"address\":\"https://settings.aws.com/billing\",\"read\":\"2026-12-15T09:00:00Z\"}");
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords).readCosts(null,
+				Map.of("officebuild.costsFile", "/home/assistant/.officebuild/costs.json"), this.progress::add);
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals("billing_page", outcome.getDetails().get("status"));
+		assertEquals(List.of("-B", "-pl", "app", OfficeBuildTools.PLUGIN + ":costs",
+				"-Dofficebuild.costsFile=/home/assistant/.officebuild/costs.json"), maven.arguments.get(0));
+	}
+
+	@Test
+	public void readingTheCostsNotConnected() throws Exception {
+		RecordedMaven maven = new RecordedMaven().answer(1, "[INFO] OFFICEBUILD_COSTS {\"status\":\"not_connected\","
+				+ "\"message\":\"Not signed in to AWS. Connect to AWS, then try again\"}");
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords).readCosts(null,
+				Map.of(), this.progress::add);
+		assertFalse(outcome.isSuccess());
+		assertEquals("not_connected", outcome.getDetails().get("status"));
+	}
+
+	@Test
+	public void costsNotRead() throws Exception {
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, new RecordedMaven(), this.passwords);
+		assertEquals("not_read", tools.costs().getDetails().get("status"), "No file given");
+		Path file = this.folder.resolve("costs.json");
+		assertEquals("not_read", tools.costsFile(file).costs().getDetails().get("status"), "Not yet kept");
+		Files.writeString(file, "{\"status\":\"not_read\",\"read\":\"2026-12-15T09:00:00Z\"}");
+		assertFalse(tools.costs().isSuccess(), "Read, but not offered");
+		Files.writeString(file, "half written");
+		assertEquals("not_read", tools.costs().getDetails().get("status"), "Unreadable");
+	}
+
+	@Test
+	public void liveMigrationsWhileReleasing() throws Exception {
+		Path file = this.folder.resolve(".release/history.json");
+		Files.createDirectories(file.getParent());
+		Files.writeString(file, "{\"version\":1,\"status\":\"live\",\"applied\":[{\"version\":\"1\","
+				+ "\"script\":\"V1__create_product.sql\",\"checksum\":7},{\"version\":\"2\",\"script\":\"V2__add_price.sql\"}]}");
+		RecordedMaven maven = new RecordedMaven();
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords).historyFile(file);
+		OfficeBuildTools.Outcome outcome = tools.liveMigrations();
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals(Map.of("status", "live", "source", "live_database", "applied",
+				List.of(Map.of("version", "1", "script", "V1__create_product.sql"),
+						Map.of("version", "2", "script", "V2__add_price.sql"))),
+				outcome.getDetails());
+		assertTrue(outcome.getMessage().contains("V1__create_product.sql, V2__add_price.sql. Never change or remove them"),
+				outcome.getMessage());
+		assertEquals(0, maven.arguments.size(), "AWS never asked");
+
+		// No database, then not read
+		Files.writeString(file, "{\"version\":1,\"status\":\"no_database\",\"applied\":[]}");
+		assertEquals("no_database", tools.liveMigrations().getDetails().get("status"));
+		Files.writeString(file, "{\"version\":1,\"status\":\"not_read\",\"applied\":[]}");
+		assertFalse(tools.liveMigrations().isSuccess());
+		assertEquals("not_read", tools.liveMigrations().getDetails().get("status"));
+		Files.delete(file);
+		assertEquals("not_read", tools.liveMigrations().getDetails().get("status"), "Not yet read");
+	}
+
+	@Test
+	public void liveMigrationsWhilePrototyping() throws Exception {
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, new RecordedMaven(), this.passwords);
+		assertEquals(Map.of("status", "no_database", "source", "main", "applied", List.of()),
+				tools.liveMigrations().getDetails(), "Not a repository, so nothing live");
+		git(this.folder, "init", "--quiet", "--initial-branch=main");
+		git(this.folder, "commit", "--quiet", "--allow-empty", "--message", "Start");
+		assertEquals("no_database", tools.liveMigrations().getDetails().get("status"), "Nothing live on main");
+
+		// Live, as main keeps it, the change's own branch never read
+		Files.writeString(this.folder.resolve("live.json"), "{\"version\":1,\"address\":\"https://shop.example.com\","
+				+ "\"applied\":[{\"version\":\"1\",\"script\":\"V1__create_product.sql\",\"checksum\":7}]}\n");
+		git(this.folder, "add", "live.json");
+		git(this.folder, "commit", "--quiet", "--message", "Live");
+		git(this.folder, "switch", "--quiet", "--create", "change/2026-12-18T09-00-00Z");
+		Files.writeString(this.folder.resolve("live.json"), "{\"version\":1,\"applied\":[]}\n");
+		OfficeBuildTools.Outcome outcome = tools.liveMigrations();
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals(Map.of("status", "live", "source", "main", "applied",
+				List.of(Map.of("version", "1", "script", "V1__create_product.sql"))), outcome.getDetails());
+
+		// Live without a database
+		git(this.folder, "switch", "--quiet", "main");
+		Files.writeString(this.folder.resolve("live.json"), "{\"version\":1,\"address\":\"https://shop.example.com\"}\n");
+		git(this.folder, "commit", "--quiet", "--all", "--message", "No database");
+		assertEquals("no_database", tools.liveMigrations().getDetails().get("status"));
+	}
+
+	private static void git(Path folder, String... arguments) throws Exception {
+		List<String> command = new ArrayList<>(List.of("git", "-c", "user.name=Test", "-c", "user.email=test@example.com"));
+		command.addAll(List.of(arguments));
+		Process process = new ProcessBuilder(command).directory(folder.toFile()).redirectErrorStream(true).start();
+		String output = new String(process.getInputStream().readAllBytes());
+		assertEquals(0, process.waitFor(), output);
 	}
 
 	@Test
@@ -359,12 +620,19 @@ public class OfficeBuildToolsTest {
 	@Test
 	public void pushAnswered() throws Exception {
 		RecordedMaven maven = new RecordedMaven()
-				.answer(0, "[INFO] OFFICEBUILD_PUSH {\"status\":\"pushed\",\"repository\":\"shop-repository\"}");
+				.answer(0, "[INFO] OFFICEBUILD_PUSH {\"status\":\"pushed\"}");
 		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords).push(null, Map.of(),
 				this.progress::add);
 		assertTrue(outcome.isSuccess(), outcome.getMessage());
 		assertEquals("pushed", outcome.getDetails().get("status"));
 		assertEquals(List.of("-B", "-pl", "app", OfficeBuildTools.PLUGIN + ":push"), maven.arguments.get(0));
+
+		// A branch deleted
+		outcome = new OfficeBuildTools(this.folder,
+				new RecordedMaven().answer(0, "[INFO] OFFICEBUILD_PUSH {\"status\":\"deleted\"}"), this.passwords)
+				.push(null, Map.of("officebuild.branch", "release", "officebuild.delete", "true"), this.progress::add);
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals("deleted", outcome.getDetails().get("status"));
 	}
 
 	@Test
@@ -410,10 +678,10 @@ public class OfficeBuildToolsTest {
 		assertTrue(outcome.isSuccess(), "Nothing kept yet is not a failure");
 		assertEquals("not_found", outcome.getDetails().get("status"));
 		outcome = new OfficeBuildTools(this.folder, new RecordedMaven().answer(1,
-				"[INFO] OFFICEBUILD_FETCH {\"status\":\"not_set_up\",\"message\":\"shop has no operations stack\"}"),
+				"[INFO] OFFICEBUILD_FETCH {\"status\":\"gone\",\"message\":\"There is no repository named shop\"}"),
 				this.passwords).fetch(null, Map.of(), this.progress::add);
 		assertFalse(outcome.isSuccess());
-		assertEquals("not_set_up", outcome.getDetails().get("status"));
+		assertEquals("gone", outcome.getDetails().get("status"));
 	}
 
 	@Test
@@ -448,13 +716,13 @@ public class OfficeBuildToolsTest {
 				+ "\"component\":{\"name\":\"key-value-store\",\"guide\":\"# Key value store\\n\","
 				+ "\"configuration\":[{\"property\":\"officecloud.dynamodb.table\",\"description\":\"The table\"}],"
 				+ "\"services\":[{\"service\":\"Amazon DynamoDB\",\"resources\":[\"AWS::DynamoDB::Table\"]}],"
-				+ "\"used\":\"through\",\"through\":\"authentication\"}}");
+				+ "\"used\":\"through\",\"through\":\"cognito\"}}");
 		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords)
 				.describeComponent("key-value-store");
 		assertTrue(outcome.isSuccess(), outcome.getMessage());
 		assertEquals("# Key value store\n\n## Configuration\n\n* `officecloud.dynamodb.table`: The table\n"
 				+ "\n## AWS services\n\n* Amazon DynamoDB: [AWS::DynamoDB::Table]\n"
-				+ "\nThe application has it through authentication, but it is not yet added in the code. Add it to use it.",
+				+ "\nThe application has it through cognito, but it is not yet added in the code. Add it to use it.",
 				outcome.getMessage());
 		assertEquals(List.of("-B", "-pl", "app", "-Dofficebuild.name=key-value-store",
 				OfficeBuildTools.PLUGIN + ":catalogue"), maven.arguments.get(0));
@@ -487,6 +755,241 @@ public class OfficeBuildToolsTest {
 		assertFalse(failed.isSuccess());
 		assertEquals("not_gathered", failed.getDetails().get("status"));
 		assertTrue(failed.getMessage().contains("Could not resolve"), failed.getMessage());
+	}
+
+	@Test
+	public void describeComponentNeeds() throws Exception {
+		RecordedMaven maven = new RecordedMaven()
+				.answer(0, "[INFO] OFFICEBUILD_CATALOGUE {\"status\":\"described\",\"component\":{\"name\":\"google\","
+						+ "\"guide\":\"# Google\",\"requires\":[\"cognito\"],\"kind\":\"sign-in\","
+						+ "\"needs\":[{\"id\":\"client-file\",\"kind\":\"file\",\"description\":\"Google's client file.\"}],"
+						+ "\"used\":\"direct\"}}")
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"needs\",\"name\":\"google\",\"needs\":["
+						+ "{\"component\":\"cognito\",\"id\":\"domain\",\"kind\":\"setting\",\"description\":\"The domain.\",\"state\":\"missing\"},"
+						+ "{\"component\":\"google\",\"id\":\"client-file\",\"kind\":\"file\",\"description\":\"Google's client file.\",\"state\":\"in_aws\"}]}");
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords)
+				.describeComponent("google");
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertTrue(outcome.getMessage().contains("Adding it adds these first, if not yet added: cognito."),
+				outcome.getMessage());
+		assertTrue(outcome.getMessage().contains("* `domain` of cognito, a setting: The domain. Still missing.\n"
+				+ "* `client-file` of google, a file: Google's client file.\n"), outcome.getMessage());
+		assertEquals(List.of("-B", "-pl", "app", "-Dofficebuild.name=google", OfficeBuildTools.PLUGIN + ":needs"),
+				maven.arguments.get(1));
+
+		// Not yet used, so only what the description says
+		maven = new RecordedMaven().answer(0, "[INFO] OFFICEBUILD_CATALOGUE {\"status\":\"described\",\"component\":{"
+				+ "\"name\":\"google\",\"guide\":\"# Google\",\"needs\":[{\"id\":\"client-file\",\"kind\":\"file\","
+				+ "\"description\":\"Google's client file.\"}],\"used\":\"no\"}}");
+		outcome = new OfficeBuildTools(this.folder, maven, this.passwords).describeComponent("google");
+		assertTrue(outcome.getMessage().contains("* `client-file`, a file: Google's client file.\n"), outcome.getMessage());
+		assertEquals(1, maven.arguments.size(), "Needs not asked of a component not used");
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	public void addComponentInstalls() throws Exception {
+		RecordedMaven maven = new RecordedMaven()
+				.answer(0, "[INFO] OFFICEBUILD_CATALOGUE {\"status\":\"added\",\"name\":\"google\",\"plugIn\":true,\"pom\":\"app/pom.xml\"}")
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"installed\",\"name\":\"google\","
+						+ "\"installed\":[\"cognito\",\"google\"],\"settings\":[\"officecloud/cognito.properties\"],\"needs\":["
+						+ "{\"component\":\"cognito\",\"id\":\"domain\",\"kind\":\"setting\",\"description\":\"The domain.\",\"state\":\"missing\"},"
+						+ "{\"component\":\"google\",\"id\":\"client-file\",\"kind\":\"file\",\"description\":\"Google's client file.\",\"state\":\"in_aws\"}]}");
+		OfficeBuildTools.Outcome added = new OfficeBuildTools(this.folder, maven, this.passwords).addComponent("google");
+		assertTrue(added.isSuccess(), added.getMessage());
+		assertEquals("added", added.getDetails().get("status"));
+		assertEquals(List.of("cognito", "google"), added.getDetails().get("installed"));
+		assertEquals(List.of("cognito.domain"), added.getDetails().get("missing"));
+		assertTrue(added.getMessage().startsWith("Added google to app/pom.xml, installing cognito, google."),
+				added.getMessage());
+		assertEquals(List.of("-B", "-pl", "app", "-Dofficebuild.name=google", OfficeBuildTools.PLUGIN + ":install"),
+				maven.arguments.get(1));
+		assertEquals(2, ((List<Object>) added.getDetails().get("needs")).size());
+	}
+
+	@Test
+	public void addComponentNotInstalled() throws Exception {
+		Path pom = this.folder.resolve("app/pom.xml");
+		String before = Files.readString(pom);
+		RecordedMaven maven = new RecordedMaven() {
+			@Override
+			public int run(Path folder, List<String> arguments, Map<String, String> environment,
+					java.util.function.Consumer<String> output) {
+				if (arguments.contains(OfficeBuildTools.PLUGIN + ":add")) {
+					try {
+						Files.writeString(pom, before.replace("</project>", "<!-- added --></project>"));
+					} catch (java.io.IOException ex) {
+						throw new java.io.UncheckedIOException(ex);
+					}
+				}
+				return super.run(folder, arguments, environment, output);
+			}
+		};
+		((RecordedMaven) maven)
+				.answer(0, "[INFO] OFFICEBUILD_CATALOGUE {\"status\":\"added\",\"name\":\"google\",\"plugIn\":true,\"pom\":\"app/pom.xml\"}")
+				.answer(1, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"failed\",\"name\":\"google\",\"message\":\"The plug in of google failed: no\"}");
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords)
+				.addComponent("google");
+		assertFalse(outcome.isSuccess());
+		assertEquals("not_installed", outcome.getDetails().get("status"));
+		assertEquals(before, Files.readString(pom), "Taken out again");
+	}
+
+	@Test
+	public void provide() throws Exception {
+		RecordedMaven maven = new RecordedMaven()
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"saved\",\"name\":\"cognito\",\"need\":\"domain\","
+						+ "\"settings\":[\"officecloud/cognito.properties\"]}")
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"not_valid\",\"name\":\"cognito\",\"need\":\"domain\","
+						+ "\"pattern\":\"[a-z0-9-]+\"}")
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"not_setting\",\"name\":\"google\",\"need\":\"client-file\"}")
+				.answer(1, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"not_added\",\"name\":\"apple\","
+						+ "\"message\":\"The application does not use apple. Add it with add_component first\"}");
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+
+		OfficeBuildTools.Outcome saved = tools.provide("cognito", "domain", " my shop ");
+		assertTrue(saved.isSuccess(), saved.getMessage());
+		assertEquals(List.of("-B", "-pl", "app", "-Dofficebuild.name=cognito", "-Dofficebuild.need=domain",
+				"-Dofficebuild.value=my shop", OfficeBuildTools.PLUGIN + ":setting"), maven.arguments.get(0));
+
+		OfficeBuildTools.Outcome notValid = tools.provide("cognito", "domain", "My Shop");
+		assertFalse(notValid.isSuccess());
+		assertEquals("not_valid", notValid.getDetails().get("status"));
+		assertTrue(notValid.getMessage().contains("[a-z0-9-]+"), notValid.getMessage());
+
+		assertEquals("not_setting", tools.provide("google", "client-file", "{}").getDetails().get("status"));
+		assertEquals("not_added", tools.provide("apple", "key", "x").getDetails().get("status"));
+
+		// Nothing run without a value
+		assertEquals("not_valid", tools.provide("cognito", "domain", " ").getDetails().get("status"));
+		assertEquals(4, maven.arguments.size());
+	}
+
+	@Test
+	public void componentValues() throws Exception {
+		RecordedMaven maven = new RecordedMaven()
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"values\",\"name\":\"google\",\"values\":["
+						+ "{\"id\":\"redirect\",\"description\":\"Authorised redirect URI\",\"value\":\"https://shop.auth.ap-southeast-2.amazoncognito.com/oauth2/idpresponse\"}]}")
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"values\",\"name\":\"google\",\"values\":[]}");
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+		OfficeBuildTools.Outcome values = tools.componentValues("google");
+		assertTrue(values.isSuccess(), values.getMessage());
+		assertTrue(values.getMessage().contains(
+				"* `redirect`, Authorised redirect URI: https://shop.auth.ap-southeast-2.amazoncognito.com/oauth2/idpresponse"),
+				values.getMessage());
+		assertEquals(List.of("-B", "-pl", "app", "-Dofficebuild.name=google", "-Dofficebuild.region=ap-southeast-2",
+				OfficeBuildTools.PLUGIN + ":values"), maven.arguments.get(0));
+
+		// Once live, its address
+		Path deployed = Project.find(this.folder).getDeployedFile("production");
+		Files.createDirectories(deployed.getParent());
+		Files.writeString(deployed, "{\"address\":\"https://shop.example.com\"}");
+		tools.componentValues("google");
+		assertEquals(List.of("-B", "-pl", "app", "-Dofficebuild.name=google", "-Dofficebuild.region=ap-southeast-2",
+				"-Dofficebuild.address=https://shop.example.com", OfficeBuildTools.PLUGIN + ":values"),
+				maven.arguments.get(1));
+	}
+
+	@Test
+	public void removeComponent() throws Exception {
+		RecordedMaven maven = new RecordedMaven()
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"removed\",\"name\":\"google\",\"removed\":[\"google\",\"cognito\"]}")
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"required_by\",\"name\":\"cognito\",\"by\":[\"password\"]}")
+				.answer(1, "[ERROR] No plugin");
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+		OfficeBuildTools.Outcome removed = tools.removeComponent("google");
+		assertTrue(removed.isSuccess(), removed.getMessage());
+		assertTrue(removed.getMessage().startsWith("Removed google, cognito."), removed.getMessage());
+		assertEquals(List.of("-B", "-pl", "app", "-Dofficebuild.name=google", OfficeBuildTools.PLUGIN + ":remove"),
+				maven.arguments.get(0));
+
+		OfficeBuildTools.Outcome required = tools.removeComponent("cognito");
+		assertFalse(required.isSuccess());
+		assertEquals("required_by", required.getDetails().get("status"));
+		assertTrue(required.getMessage().contains("password"), required.getMessage());
+
+		assertEquals("failed", tools.removeComponent("google").getDetails().get("status"));
+	}
+
+	@Test
+	public void secrets() throws Exception {
+		RecordedMaven maven = new RecordedMaven().answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"secrets\","
+				+ "\"needs\":[{\"component\":\"google\",\"id\":\"client-secret\",\"state\":\"missing\"}],"
+				+ "\"others\":[],\"missing\":1}");
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords).secrets("person",
+				Map.of(), this.progress::add);
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals(1, outcome.getDetails().get("missing"));
+		assertEquals(List.of("-B", "-pl", "app", OfficeBuildTools.PLUGIN + ":secrets", "-Dofficebuild.profile=person"),
+				maven.arguments.get(0));
+	}
+
+	@Test
+	public void signInWays() throws Exception {
+		RecordedMaven maven = new RecordedMaven().answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"ways\","
+				+ "\"ways\":[{\"id\":\"google\",\"label\":\"Google\","
+				+ "\"signInAddress\":\"https://shop.example.com/api/auth/login/google\",\"fields\":[]}]}");
+		OfficeBuildTools.Outcome outcome = new OfficeBuildTools(this.folder, maven, this.passwords).signInWays(null,
+				Map.of(), this.progress::add);
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals(1, ((List<?>) outcome.getDetails().get("ways")).size());
+		assertEquals(List.of("-B", "-pl", "app", OfficeBuildTools.PLUGIN + ":sign-in-ways"), maven.arguments.get(0));
+	}
+
+	@Test
+	public void addAdministrator() throws Exception {
+		RecordedMaven maven = new RecordedMaven()
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"added\",\"way\":\"password\"}")
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"not_signed_in\",\"way\":\"google\","
+						+ "\"message\":\"No one is signed in to shop in the web window. Sign in there, then try again\"}");
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+
+		// What is typed only in Maven's environment, never on its command line
+		OfficeBuildTools.Outcome added = tools.addAdministrator("password",
+				Map.of("user.username", "keeper", "user.password", "typed-password"), null, null, Map.of(),
+				this.progress::add);
+		assertTrue(added.isSuccess(), added.getMessage());
+		assertTrue(maven.environments.get(0).get("OFFICEBUILD_ADMINISTRATOR_ANSWERS").contains("typed-password"));
+		assertTrue(maven.arguments.get(0).stream().noneMatch((argument) -> argument.contains("typed-password")));
+		assertTrue(maven.arguments.get(0).contains("-Dofficebuild.way=password"), maven.arguments.get(0).toString());
+		assertFalse(maven.environments.get(0).containsKey("OFFICEBUILD_COOKIES"));
+
+		// The web window's cookies too
+		OfficeBuildTools.Outcome notSignedIn = tools.addAdministrator("google", Map.of(), "session=live-token", null,
+				Map.of(), this.progress::add);
+		assertFalse(notSignedIn.isSuccess());
+		assertEquals("not_signed_in", notSignedIn.getDetails().get("status"));
+		assertEquals("session=live-token", maven.environments.get(1).get("OFFICEBUILD_COOKIES"));
+		assertTrue(maven.arguments.get(1).stream().noneMatch((argument) -> argument.contains("live-token")));
+	}
+
+	@Test
+	public void provideSecret() throws Exception {
+		RecordedMaven maven = new RecordedMaven()
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"saved\",\"name\":\"google\","
+						+ "\"need\":\"client-secret\",\"secrets\":[\"cognito.provider.google.client_secret\"]}")
+				.answer(0, "[INFO] OFFICEBUILD_COMPONENT {\"status\":\"not_valid\",\"name\":\"apple\","
+						+ "\"need\":\"key\",\"message\":\"That is not the key file\"}");
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+
+		// A secret only in Maven's environment, never on its command line
+		OfficeBuildTools.Outcome saved = tools.provideSecret("google", "client-secret", "typed-secret", null, null,
+				Map.of(), this.progress::add);
+		assertTrue(saved.isSuccess(), saved.getMessage());
+		assertEquals("typed-secret", maven.environments.get(0).get("OFFICEBUILD_SECRET"));
+		assertTrue(maven.arguments.get(0).stream().noneMatch((argument) -> argument.contains("typed-secret")));
+		assertTrue(maven.arguments.get(0).containsAll(List.of(OfficeBuildTools.PLUGIN + ":provide-secret",
+				"-Dofficebuild.name=google", "-Dofficebuild.need=client-secret")), maven.arguments.get(0).toString());
+		assertFalse(saved.getMessage().contains("typed-secret"));
+
+		// A file by its path
+		Path file = this.folder.resolve("AuthKey.p8");
+		OfficeBuildTools.Outcome notValid = tools.provideSecret("apple", "key", null, file, null, Map.of(),
+				this.progress::add);
+		assertFalse(notValid.isSuccess());
+		assertEquals("That is not the key file", notValid.getMessage());
+		assertTrue(maven.arguments.get(1).contains("-Dofficebuild.file=" + file.toAbsolutePath()));
+		assertFalse(maven.environments.get(1).containsKey("OFFICEBUILD_SECRET"));
 	}
 
 	@TempDir
@@ -604,14 +1107,24 @@ public class OfficeBuildToolsTest {
 	}
 
 	@Test
-	public void buildsAndRemoves() throws Exception {
+	public void builds() throws Exception {
 		RecordedMaven maven = new RecordedMaven();
 		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
 		assertEquals("Built shop, with its tests passing", tools.build(true, Map.of(), this.progress::add).getMessage());
 		assertEquals(List.of("-B", "install"), maven.arguments.get(0));
-		assertEquals("Removed shop from AWS", tools.destroy("check", this.progress::add).getMessage());
-		assertEquals(List.of("-B", "-pl", "app", OfficeBuildTools.PLUGIN + ":destroy", "-Dofficebuild.profile=check"),
-				maven.arguments.get(1));
+	}
+
+	@Test
+	public void destroyOnlyAsPressed() throws Exception {
+		RecordedMaven maven = new RecordedMaven().answer(0,
+				"[INFO] OFFICEBUILD_DESTROY {\"status\":\"confirm_needed\",\"found\":[{\"kind\":\"stack\",\"name\":\"shop\"}]}");
+		OfficeBuildTools tools = new OfficeBuildTools(this.folder, maven, this.passwords);
+		OfficeBuildTools.Outcome outcome = tools.destroy("check", Map.of("officebuild.region", "ap-southeast-2"),
+				this.progress::add);
+		assertTrue(outcome.isSuccess(), outcome.getMessage());
+		assertEquals("confirm_needed", outcome.getDetails().get("status"));
+		assertEquals(List.of("-B", "-pl", "app", OfficeBuildTools.PLUGIN + ":destroy", "-Dofficebuild.profile=check",
+				"-Dofficebuild.region=ap-southeast-2"), maven.arguments.get(0));
 	}
 
 }
