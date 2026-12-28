@@ -15,7 +15,7 @@
     "@aws/dsql-lint": "0.2.22",
     "@eslint/js": "10.0.1",
     "@jridgewell/trace-mapping": "0.3.31",
-    "eslint": "10.16.0",
+    "eslint": "10.17.0",
     "eslint-plugin-react-hooks": "7.1.1",
     "prettier": "3.10.2",
     "typescript": "6.0.3",
