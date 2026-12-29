@@ -1,6 +1,6 @@
 # OfficeBuild
 
-Tools to build, try locally and deploy applications made from [OfficeFloor](https://officefloor.net), [OfficeCloud](https://github.com/officefloor/OfficeCloud) and the other Office components.
+Tools to build, try locally and deploy applications made from [OfficeFloor](https://framework.officefloor.net), [OfficeCloud](https://github.com/officefloor/OfficeCloud) and the other Office components.
 
 Each OfficeCloud component describes the infrastructure it needs while it builds. OfficeBuild puts those descriptions together and deploys the application into your own AWS account.
 Any OfficeFloor developer can use it on its own. [OfficeAssistant](https://github.com/officefloor/OfficeAssistant) contains it in its image for people who are not technical.
