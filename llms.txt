@@ -23,4 +23,4 @@ Read [AGENTS.md](https://build.officefloor.net/AGENTS.md) first. Everything here
 - [OfficeCloud](https://cloud.officefloor.net/llms.txt): The components: database, key value store, files, email, sign in and hosting
 - [OfficeAuthentication](https://authentication.officefloor.net/llms.txt): Each way of signing in: a password, Google, Facebook and others
 - [OfficeFloor](https://framework.officefloor.net/llms.txt): The Java framework the back end is written in
-- [How it works](https://github.com/officefloor/OfficeAssistant/blob/main/docs/architecture.md): How all of it hangs together
+- [How it works](https://officefloor.net/how-it-works/): How all of it hangs together
