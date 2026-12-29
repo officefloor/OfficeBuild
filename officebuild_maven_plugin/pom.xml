@@ -6,6 +6,7 @@
 
 	<name>OfficeBuild Maven Plugin</name>
 	<description>The key command, which puts an application together from the definitions of its components and writes the stacks to deploy, then deploys, removes and adds users.</description>
+	<url>https://build.officefloor.net/goals/</url>
 
 	<parent>
 		<groupId>net.officefloor.build</groupId>

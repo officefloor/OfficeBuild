@@ -12,3 +12,6 @@ cd "$(dirname "$0")"
 (cd officebuild_quality/web && pnpm install --frozen-lockfile && pnpm test)
 
 mvn -B -f bom/pom.xml install
+
+# What the tutorials of build.officefloor.net say to do, done
+tutorials/test.sh

@@ -6,6 +6,7 @@
 
 	<name>OfficeBuild MCP</name>
 	<description>An MCP server any AI agent can use to build an OfficeCloud application, deploy it to AWS, remove it, set up its users, and find what went wrong.</description>
+	<url>https://build.officefloor.net/let-an-ai-build-it/</url>
 
 	<parent>
 		<groupId>net.officefloor.build</groupId>

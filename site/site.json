@@ -1,0 +1,19 @@
+{
+	"name": "OfficeBuild",
+	"address": "https://build.officefloor.net",
+	"repository": "https://github.com/officefloor/OfficeBuild",
+	"title": "Make an application, try it, and put it live",
+	"description": "Make an OfficeFloor application, run it on your computer as on AWS, test it, and deploy it to your own AWS account, by hand or by your AI.",
+	"sections": [
+		{ "title": "Tutorials", "pages": [
+			{ "path": "make-an-application", "source": "site/make-an-application.md", "summary": "From nothing to an application running on your computer, in a few commands" },
+			{ "path": "add-an-endpoint", "source": "site/add-an-endpoint.md", "summary": "Answer a new address, from small steps joined in YAML, with a test of it" },
+			{ "path": "add-a-component", "source": "site/add-a-component.md", "summary": "Give it a database, files, email or sign in, without writing them" },
+			{ "path": "deploy-to-aws", "source": "site/deploy-to-aws.md", "summary": "Put it live in your own AWS account, and take it down again" },
+			{ "path": "let-an-ai-build-it", "source": "site/let-an-ai-build-it.md", "summary": "Give your AI the MCP server, so it builds, runs, tests and deploys as you do" }
+		] },
+		{ "title": "Reference", "pages": [
+			{ "path": "goals", "source": "site/goals.md", "goals": "officebuild_maven_plugin/target/classes/META-INF/maven/plugin.xml", "summary": "Every goal of the Maven plugin, with what each is given" }
+		] }
+	]
+}

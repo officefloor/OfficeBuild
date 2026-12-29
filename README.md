@@ -9,6 +9,8 @@ OfficeBuild provides the MCP server, `officebuild_mcp`, and the command line too
 
 OfficeAssistant starts `officebuild_mcp` over HTTP on port 7879, on the Docker network only, where its AI container reaches it. For development it also runs over standard input and output.
 
+The tutorials are at [build.officefloor.net](https://build.officefloor.net), for developers and their AI: making an application, adding to it, deploying it, and giving an AI the MCP server. They are in `site/`, `tutorials/test.sh` follows them so they stay true, and the Site workflow publishes them, before each release and after it.
+
 ## Why
 
 AI is taking over much of the work junior developers once learned on, so fewer of them get the chance to gain experience.

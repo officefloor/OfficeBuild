@@ -114,6 +114,14 @@ jobs:
           echo "$property is $value"
         done
 
+    # A version published can never be changed, so each page its components name
+    # must be there first. Run the Site workflow, then this again
+    - name: Every page the components name is there
+      run: |
+        for URL in $(git ls-files '*pom.xml' | xargs sed -n 's|^\t<url>\(https://build\.officefloor\.net/.*\)</url>|\1|p' | sort -u); do
+          curl --fail --silent --show-error --location --output /dev/null "$URL" || { echo "Missing: $URL" >&2; exit 1; }
+        done
+
     # A flaw found is fixed first, so it never goes out: in the tools, and in an
     # application made from the template on this platform, as people get. Without
     # tests, as the release after this runs them

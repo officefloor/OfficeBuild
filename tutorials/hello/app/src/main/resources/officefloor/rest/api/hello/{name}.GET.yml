@@ -1,0 +1,6 @@
+# GET /api/hello/{name}
+check:
+  class: app.hello.CheckName
+  next: respond
+respond:
+  class: app.hello.SayHello
