@@ -33,7 +33,7 @@
 		<maven.compiler.release>${java-lowest-version}</maven.compiler.release>
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
 		<compiler-version>3.16.0</compiler-version>
-		<surefire-version>3.6.1</surefire-version>
+		<surefire-version>3.7.0</surefire-version>
 	</properties>
 	<build>
 		<pluginManagement>
