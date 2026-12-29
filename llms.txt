@@ -2,8 +2,6 @@
 
 > Make an OfficeFloor application, run it on your computer as on AWS, test it, and deploy it to your own AWS account, by hand or by your AI.
 
-Not yet released: 1.0.0 is on its way to Maven Central. Until then, build it from https://github.com/officefloor/OfficeBuild.
-
 Read [AGENTS.md](https://build.officefloor.net/AGENTS.md) first. Everything here in one file: [llms-full.txt](https://build.officefloor.net/llms-full.txt).
 
 ## Tutorials
