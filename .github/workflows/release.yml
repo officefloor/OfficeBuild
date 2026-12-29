@@ -137,6 +137,21 @@ jobs:
         .github/known-flaws.py "$RUNNER_TEMP/dependencies.txt" officebuild_quality/web/pnpm-lock.yaml \
           "$RUNNER_TEMP/template/web/pnpm-lock.yaml" "$RUNNER_TEMP/template/tests/pnpm-lock.yaml"
 
+    # The front end's checker, which the tests run, as test-local.sh installs it
+    - name: Set up pnpm
+      uses: pnpm/action-setup@v6
+      with:
+        version: 12.26.0
+
+    - name: Set up Node
+      uses: actions/setup-node@v7
+      with:
+        node-version: 22
+
+    - name: Install the front end's checker
+      run: pnpm install --frozen-lockfile
+      working-directory: officebuild_quality/web
+
     - name: Release to Maven Central
       run: |
         mvn -B -ntp -f bom/pom.xml \
