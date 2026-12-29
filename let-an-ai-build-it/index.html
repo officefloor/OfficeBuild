@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Let an AI build it: OfficeBuild</title>
+	<meta name="description" content="Give your AI the MCP server, so it builds, runs, tests and deploys as you do">
+	<link rel="canonical" href="https://build.officefloor.net/let-an-ai-build-it/">
+	<link rel="icon" href="/logo.svg" type="image/svg+xml">
+	<link rel="stylesheet" href="/docs.css">
+</head>
+<body>
+<header>
+	<div class="inner">
+		<a class="home" href="/"><img src="/logo.svg" alt="">OfficeBuild</a>
+		<nav aria-label="Sites">
+			<a href="https://cloud.officefloor.net">OfficeCloud</a>
+			<a href="https://authentication.officefloor.net">OfficeAuthentication</a>
+			<a href="https://framework.officefloor.net">OfficeFloor</a>
+			<a href="https://github.com/officefloor/OfficeAssistant/blob/main/docs/architecture.md">How it works</a>
+			<a href="https://github.com/officefloor/OfficeBuild">Source</a>
+		</nav>
+	</div>
+</header>
+<p class="notice"><span class="inner">The first release, 1.0.0, is on its way. Until it is on Maven Central, build it from its <a href="https://github.com/officefloor/OfficeBuild">source</a>.</span></p>
+<div class="inner page">
+<nav class="pages" aria-label="Pages">
+<h2>Tutorials</h2>
+<ul>
+<li><a href="/make-an-application/">Make an application</a></li>
+<li><a href="/add-an-endpoint/">Add an endpoint</a></li>
+<li><a href="/add-a-component/">Add a component</a></li>
+<li><a href="/deploy-to-aws/">Deploy to AWS</a></li>
+<li><a href="/let-an-ai-build-it/" aria-current="page">Let an AI build it</a></li>
+</ul>
+<h2>Reference</h2>
+<ul>
+<li><a href="/goals/">The Maven plugin's goals</a></li>
+</ul>
+</nav>
+<main>
+<h1 id="let-an-ai-build-it">Let an AI build it</h1>
+<p>OfficeBuild has an MCP server, so any AI that speaks MCP builds, runs, tests and deploys the application as you would. It asks the same questions of the same tools, so it can not say something passed when it did not.</p>
+<h2 id="get-the-server">Get the server</h2>
+<p>It is one file:</p>
+<pre><code class="language-bash">mvn org.apache.maven.plugins:maven-dependency-plugin:3.8.1:copy \
+  -Dartifact=net.officefloor.build:officebuild_mcp:1.0.0:jar:server \
+  -DoutputDirectory=$HOME/.officebuild
+</code></pre>
+<h2 id="tell-your-ai-of-it">Tell your AI of it</h2>
+<p>Most AI tools take a command to start, given the application&#39;s folder. For Claude Code, in that folder:</p>
+<pre><code class="language-bash">claude mcp add officebuild -- java -jar $HOME/.officebuild/officebuild_mcp-1.0.0-server.jar .
+</code></pre>
+<p>For others, the same as JSON:</p>
+<pre><code class="language-json">{
+  &quot;mcpServers&quot;: {
+    &quot;officebuild&quot;: {
+      &quot;command&quot;: &quot;java&quot;,
+      &quot;args&quot;: [&quot;-jar&quot;, &quot;/home/you/.officebuild/officebuild_mcp-1.0.0-server.jar&quot;, &quot;/home/you/my-shop&quot;]
+    }
+  }
+}
+</code></pre>
+<p>To keep it from your AWS account, add <code>--without-aws</code> before the folder. The tools that deploy and add users are then not offered.</p>
+<h2 id="what-it-is-given">What it is given</h2>
+<div class="wide" tabindex="0"><table><thead><tr><th>Tools</th><th>Do</th></tr>
+</thead><tbody><tr><td><code>build</code>, <code>check</code></td><td>Build it, and run every test with the quality of the code checked</td></tr>
+<tr><td><code>run</code>, <code>stop</code>, <code>request</code></td><td>Run it on your computer, and send it a request</td></tr>
+<tr><td><code>usage</code>, <code>messages</code></td><td>Say what was done in it, and what email it sent</td></tr>
+<tr><td><code>list_components</code>, <code>describe_component</code>, <code>add_component</code>, <code>remove_component</code></td><td>Find a component, read its guide, add it and take it away</td></tr>
+<tr><td><code>provide</code>, <code>component_values</code></td><td>Give a component a setting, and read what a provider&#39;s console needs</td></tr>
+<tr><td><code>live_migrations</code>, <code>costs</code></td><td>Say what is live in the database, and what the account costs</td></tr>
+<tr><td><code>deploy</code>, <code>add_user</code></td><td>Put it live, and add a user, their password typed by you on a page of your own computer</td></tr>
+</tbody></table></div>
+<p>No tool removes the application from AWS. That is only ever done <a href="/deploy-to-aws/#take-it-down">by you</a>.</p>
+<h2 id="what-it-should-read">What it should read</h2>
+<p>The application&#39;s <code>AGENTS.md</code> is its guide. For more, point it at <a href="https://build.officefloor.net/llms.txt">https://build.officefloor.net/llms.txt</a>, which leads to the rest.</p>
+<p>People who are not technical use <a href="https://officefloor.net">Office Assistant</a>, which does all of this for them.</p>
+
+<p class="as">This page as <a href="/let-an-ai-build-it.md">Markdown</a>, for an AI.</p>
+</main>
+</div>
+<footer><div class="inner">OfficeBuild is open source, under the <a href="https://github.com/officefloor/OfficeBuild/blob/main/LICENSE.txt">Apache 2.0 licence</a>. For an AI: <a href="/llms.txt">llms.txt</a> and <a href="/AGENTS.md">AGENTS.md</a>.</div></footer>
+</body>
+</html>

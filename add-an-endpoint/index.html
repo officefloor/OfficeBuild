@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Add an endpoint: OfficeBuild</title>
+	<meta name="description" content="Answer a new address, from small steps joined in YAML, with a test of it">
+	<link rel="canonical" href="https://build.officefloor.net/add-an-endpoint/">
+	<link rel="icon" href="/logo.svg" type="image/svg+xml">
+	<link rel="stylesheet" href="/docs.css">
+</head>
+<body>
+<header>
+	<div class="inner">
+		<a class="home" href="/"><img src="/logo.svg" alt="">OfficeBuild</a>
+		<nav aria-label="Sites">
+			<a href="https://cloud.officefloor.net">OfficeCloud</a>
+			<a href="https://authentication.officefloor.net">OfficeAuthentication</a>
+			<a href="https://framework.officefloor.net">OfficeFloor</a>
+			<a href="https://github.com/officefloor/OfficeAssistant/blob/main/docs/architecture.md">How it works</a>
+			<a href="https://github.com/officefloor/OfficeBuild">Source</a>
+		</nav>
+	</div>
+</header>
+<p class="notice"><span class="inner">The first release, 1.0.0, is on its way. Until it is on Maven Central, build it from its <a href="https://github.com/officefloor/OfficeBuild">source</a>.</span></p>
+<div class="inner page">
+<nav class="pages" aria-label="Pages">
+<h2>Tutorials</h2>
+<ul>
+<li><a href="/make-an-application/">Make an application</a></li>
+<li><a href="/add-an-endpoint/" aria-current="page">Add an endpoint</a></li>
+<li><a href="/add-a-component/">Add a component</a></li>
+<li><a href="/deploy-to-aws/">Deploy to AWS</a></li>
+<li><a href="/let-an-ai-build-it/">Let an AI build it</a></li>
+</ul>
+<h2>Reference</h2>
+<ul>
+<li><a href="/goals/">The Maven plugin's goals</a></li>
+</ul>
+</nav>
+<main>
+<h1 id="add-an-endpoint">Add an endpoint</h1>
+<p>You will answer <code>GET /api/hello/Ada</code> with <code>{ &quot;message&quot;: &quot;Hello, Ada&quot; }</code>, in the application you <a href="/make-an-application/">made</a>, and test it.</p>
+<h2 id="say-what-happens">Say what happens</h2>
+<p>An endpoint is one YAML file, named by its path and method. It joins small steps, so the whole of it is read in one place.</p>
+<p><code>app/src/main/resources/officefloor/rest/api/hello/{name}.GET.yml</code></p>
+<pre><code class="language-yml"># GET /api/hello/{name}
+check:
+  class: app.hello.CheckName
+  next: respond
+respond:
+  class: app.hello.SayHello
+</code></pre>
+<p>The first step runs first. <code>next</code> names the step after it.</p>
+<h2 id="write-each-step">Write each step</h2>
+<p>A step is a class with one public method. It asks for what it needs as parameters, and OfficeFloor gives it.</p>
+<p><code>app/src/main/java/app/hello/CheckName.java</code></p>
+<pre><code class="language-java">package app.hello;
+
+import net.officefloor.plugin.variable.Out;
+import net.officefloor.web.HttpPathParameter;
+
+/** Tidies the name, and hands it to the next step. */
+public class CheckName {
+
+	public void check(@HttpPathParameter(&quot;name&quot;) String name, Out&lt;String&gt; tidied) {
+		tidied.set(name.trim());
+	}
+
+}
+</code></pre>
+<p><code>app/src/main/java/app/hello/SayHello.java</code></p>
+<pre><code class="language-java">package app.hello;
+
+import net.officefloor.plugin.variable.Val;
+import net.officefloor.web.ObjectResponse;
+
+/** Answers with a greeting. */
+public class SayHello {
+
+	public record Hello(String message) {
+	}
+
+	public void respond(@Val String name, ObjectResponse&lt;Hello&gt; response) {
+		response.send(new Hello(&quot;Hello, &quot; + name));
+	}
+
+}
+</code></pre>
+<p><code>Out</code> hands a value on, and <code>@Val</code> takes it, matched by its type. <code>ObjectResponse</code> answers with it as JSON.</p>
+<h2 id="test-it">Test it</h2>
+<p>The tests call the application as a browser does, so the same tests run on your computer and against AWS.</p>
+<p><code>tests/api/hello.spec.ts</code></p>
+<pre><code class="language-ts">import { expect, test } from &#39;../fixtures&#39;;
+
+test(&#39;says hello by name&#39;, async ({ request }) =&gt; {
+  const response = await request.get(&#39;/api/hello/Ada&#39;);
+  expect(response.status()).toBe(200);
+  expect(await response.json()).toEqual({ message: &#39;Hello, Ada&#39; });
+});
+</code></pre>
+<p>Then build and test it all:</p>
+<pre><code class="language-bash">mvn install
+</code></pre>
+<h2 id="going-further">Going further</h2>
+<p>The application&#39;s <code>AGENTS.md</code> has a larger example, <code>PUT /api/notes/{id}</code>, with a branch, and errors answered as a 400 and a 404.
+<a href="https://framework.officefloor.net/tutorials/">OfficeFloor&#39;s tutorials</a> cover the rest.</p>
+<p>Next, <a href="/add-a-component/">add a component</a>.</p>
+
+<p class="as">This page as <a href="/add-an-endpoint.md">Markdown</a>, for an AI.</p>
+</main>
+</div>
+<footer><div class="inner">OfficeBuild is open source, under the <a href="https://github.com/officefloor/OfficeBuild/blob/main/LICENSE.txt">Apache 2.0 licence</a>. For an AI: <a href="/llms.txt">llms.txt</a> and <a href="/AGENTS.md">AGENTS.md</a>.</div></footer>
+</body>
+</html>

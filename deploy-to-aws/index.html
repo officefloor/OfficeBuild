@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Deploy to AWS: OfficeBuild</title>
+	<meta name="description" content="Put it live in your own AWS account, and take it down again">
+	<link rel="canonical" href="https://build.officefloor.net/deploy-to-aws/">
+	<link rel="icon" href="/logo.svg" type="image/svg+xml">
+	<link rel="stylesheet" href="/docs.css">
+</head>
+<body>
+<header>
+	<div class="inner">
+		<a class="home" href="/"><img src="/logo.svg" alt="">OfficeBuild</a>
+		<nav aria-label="Sites">
+			<a href="https://cloud.officefloor.net">OfficeCloud</a>
+			<a href="https://authentication.officefloor.net">OfficeAuthentication</a>
+			<a href="https://framework.officefloor.net">OfficeFloor</a>
+			<a href="https://github.com/officefloor/OfficeAssistant/blob/main/docs/architecture.md">How it works</a>
+			<a href="https://github.com/officefloor/OfficeBuild">Source</a>
+		</nav>
+	</div>
+</header>
+<p class="notice"><span class="inner">The first release, 1.0.0, is on its way. Until it is on Maven Central, build it from its <a href="https://github.com/officefloor/OfficeBuild">source</a>.</span></p>
+<div class="inner page">
+<nav class="pages" aria-label="Pages">
+<h2>Tutorials</h2>
+<ul>
+<li><a href="/make-an-application/">Make an application</a></li>
+<li><a href="/add-an-endpoint/">Add an endpoint</a></li>
+<li><a href="/add-a-component/">Add a component</a></li>
+<li><a href="/deploy-to-aws/" aria-current="page">Deploy to AWS</a></li>
+<li><a href="/let-an-ai-build-it/">Let an AI build it</a></li>
+</ul>
+<h2>Reference</h2>
+<ul>
+<li><a href="/goals/">The Maven plugin's goals</a></li>
+</ul>
+</nav>
+<main>
+<h1 id="deploy-to-aws">Deploy to AWS</h1>
+<p>You will put the application live in your own AWS account. What it uses there, you pay AWS for. A small application is chosen to fit within AWS&#39;s free allowances, but check each component&#39;s page, and set a budget in AWS first.</p>
+<h2 id="before-you-start">Before you start</h2>
+<p>Sign in to your AWS account from your computer, as a profile of the AWS command line. Use your own user, never the account&#39;s root user.</p>
+<h2 id="deploy-it">Deploy it</h2>
+<p>Build it, then deploy:</p>
+<pre><code class="language-bash">mvn install
+mvn -pl app officebuild:deploy -Dofficebuild.profile=&lt;your AWS profile&gt;
+</code></pre>
+<p>It gives the address once done. The first time takes 10 to 20 minutes, while CloudFront starts.</p>
+<p>An application with secrets, such as Google&#39;s client secret for signing in, reads each from an environment variable, and never logs it. The variable is <code>OFFICECLOUD_SECRET_</code> and the secret&#39;s name, such as <code>OFFICECLOUD_SECRET_COGNITO_PROVIDER_GOOGLE_CLIENT_SECRET</code>. <code>officebuild:needs</code> lists what each component needs. The secret is then kept in your AWS account, so later deploys do not need it.</p>
+<p>Every part is made by CloudFormation, through change sets, from what each component describes. To read it first, without an AWS account:</p>
+<pre><code class="language-bash">mvn -pl app officebuild:assemble
+</code></pre>
+<p>The templates are then in <code>app/target/officebuild/production</code>.</p>
+<h2 id="add-a-user">Add a user</h2>
+<p>For an application people sign in to with a password:</p>
+<pre><code class="language-bash">mvn -pl app officebuild:user -Dofficebuild.profile=&lt;your AWS profile&gt;
+</code></pre>
+<p>It asks for the name, the password and whether they are an administrator. No email is sent.</p>
+<h2 id="take-it-down">Take it down</h2>
+<p>This removes the application, and everything its people keep in it, for good. First, see what would be removed:</p>
+<pre><code class="language-bash">mvn -pl app officebuild:destroy -Dofficebuild.profile=&lt;your AWS profile&gt;
+</code></pre>
+<p>Then say the application&#39;s name to remove it:</p>
+<pre><code class="language-bash">mvn -pl app officebuild:destroy -Dofficebuild.profile=&lt;your AWS profile&gt; -Dofficebuild.confirm=my-shop
+</code></pre>
+<p>It finds what OfficeBuild makes by its name, so check in AWS after for anything you added by hand.</p>
+<p>Next, <a href="/let-an-ai-build-it/">let an AI build it</a>.</p>
+
+<p class="as">This page as <a href="/deploy-to-aws.md">Markdown</a>, for an AI.</p>
+</main>
+</div>
+<footer><div class="inner">OfficeBuild is open source, under the <a href="https://github.com/officefloor/OfficeBuild/blob/main/LICENSE.txt">Apache 2.0 licence</a>. For an AI: <a href="/llms.txt">llms.txt</a> and <a href="/AGENTS.md">AGENTS.md</a>.</div></footer>
+</body>
+</html>

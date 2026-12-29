@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Add a component: OfficeBuild</title>
+	<meta name="description" content="Give it a database, files, email or sign in, without writing them">
+	<link rel="canonical" href="https://build.officefloor.net/add-a-component/">
+	<link rel="icon" href="/logo.svg" type="image/svg+xml">
+	<link rel="stylesheet" href="/docs.css">
+</head>
+<body>
+<header>
+	<div class="inner">
+		<a class="home" href="/"><img src="/logo.svg" alt="">OfficeBuild</a>
+		<nav aria-label="Sites">
+			<a href="https://cloud.officefloor.net">OfficeCloud</a>
+			<a href="https://authentication.officefloor.net">OfficeAuthentication</a>
+			<a href="https://framework.officefloor.net">OfficeFloor</a>
+			<a href="https://github.com/officefloor/OfficeAssistant/blob/main/docs/architecture.md">How it works</a>
+			<a href="https://github.com/officefloor/OfficeBuild">Source</a>
+		</nav>
+	</div>
+</header>
+<p class="notice"><span class="inner">The first release, 1.0.0, is on its way. Until it is on Maven Central, build it from its <a href="https://github.com/officefloor/OfficeBuild">source</a>.</span></p>
+<div class="inner page">
+<nav class="pages" aria-label="Pages">
+<h2>Tutorials</h2>
+<ul>
+<li><a href="/make-an-application/">Make an application</a></li>
+<li><a href="/add-an-endpoint/">Add an endpoint</a></li>
+<li><a href="/add-a-component/" aria-current="page">Add a component</a></li>
+<li><a href="/deploy-to-aws/">Deploy to AWS</a></li>
+<li><a href="/let-an-ai-build-it/">Let an AI build it</a></li>
+</ul>
+<h2>Reference</h2>
+<ul>
+<li><a href="/goals/">The Maven plugin's goals</a></li>
+</ul>
+</nav>
+<main>
+<h1 id="add-a-component">Add a component</h1>
+<p>A component gives the application something it would otherwise write itself, such as keeping files or signing people in. Each runs on your computer, and describes its own infrastructure for AWS.</p>
+<h2 id="see-what-there-is">See what there is</h2>
+<pre><code class="language-bash">mvn -pl app officebuild:catalogue
+</code></pre>
+<p>It lists each component with what it is for, as one line of JSON, marking those the application already uses. Hosting is always there. For one in full:</p>
+<pre><code class="language-bash">mvn -pl app officebuild:catalogue -Dofficebuild.name=storage
+</code></pre>
+<p>The same guides are pages of <a href="https://cloud.officefloor.net">OfficeCloud</a> and, for signing in, <a href="https://authentication.officefloor.net">OfficeAuthentication</a>.</p>
+<h2 id="add-it">Add it</h2>
+<pre><code class="language-bash">mvn -pl app officebuild:add -Dofficebuild.name=storage
+</code></pre>
+<p>This adds its dependency to <code>app/pom.xml</code>, without a version. Then add its lines to <code>Application.java</code>, as <a href="https://cloud.officefloor.net/storage/">its page</a> shows, and use it as a parameter of a step.</p>
+<h2 id="give-it-what-it-needs">Give it what it needs</h2>
+<p>A component such as signing in with Google needs settings and secrets. To see what is missing:</p>
+<pre><code class="language-bash">mvn -pl app officebuild:needs -Dofficebuild.name=google
+</code></pre>
+<ul>
+<li><strong>A setting</strong> is given with <code>officebuild:setting</code>, and kept in the application.</li>
+<li><strong>A secret</strong> is never kept in the application. You give it as you <a href="/deploy-to-aws/">deploy</a>, and it goes straight to your AWS account.</li>
+</ul>
+<p>On your computer, neither a real secret nor an account with the provider is needed.</p>
+<p>Next, <a href="/deploy-to-aws/">deploy it to AWS</a>.</p>
+
+<p class="as">This page as <a href="/add-a-component.md">Markdown</a>, for an AI.</p>
+</main>
+</div>
+<footer><div class="inner">OfficeBuild is open source, under the <a href="https://github.com/officefloor/OfficeBuild/blob/main/LICENSE.txt">Apache 2.0 licence</a>. For an AI: <a href="/llms.txt">llms.txt</a> and <a href="/AGENTS.md">AGENTS.md</a>.</div></footer>
+</body>
+</html>

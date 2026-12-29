@@ -1,0 +1,26 @@
+# OfficeBuild
+
+> Make an OfficeFloor application, run it on your computer as on AWS, test it, and deploy it to your own AWS account, by hand or by your AI.
+
+Not yet released: 1.0.0 is on its way to Maven Central. Until then, build it from https://github.com/officefloor/OfficeBuild.
+
+Read [AGENTS.md](https://build.officefloor.net/AGENTS.md) first. Everything here in one file: [llms-full.txt](https://build.officefloor.net/llms-full.txt).
+
+## Tutorials
+
+- [Make an application](https://build.officefloor.net/make-an-application.md): From nothing to an application running on your computer, in a few commands
+- [Add an endpoint](https://build.officefloor.net/add-an-endpoint.md): Answer a new address, from small steps joined in YAML, with a test of it
+- [Add a component](https://build.officefloor.net/add-a-component.md): Give it a database, files, email or sign in, without writing them
+- [Deploy to AWS](https://build.officefloor.net/deploy-to-aws.md): Put it live in your own AWS account, and take it down again
+- [Let an AI build it](https://build.officefloor.net/let-an-ai-build-it.md): Give your AI the MCP server, so it builds, runs, tests and deploys as you do
+
+## Reference
+
+- [The Maven plugin's goals](https://build.officefloor.net/goals.md): Every goal of the Maven plugin, with what each is given
+
+## Related sites
+
+- [OfficeCloud](https://cloud.officefloor.net/llms.txt): The components: database, key value store, files, email, sign in and hosting
+- [OfficeAuthentication](https://authentication.officefloor.net/llms.txt): Each way of signing in: a password, Google, Facebook and others
+- [OfficeFloor](https://framework.officefloor.net/llms.txt): The Java framework the back end is written in
+- [How it works](https://github.com/officefloor/OfficeAssistant/blob/main/docs/architecture.md): How all of it hangs together

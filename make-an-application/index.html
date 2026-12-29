@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Make an application: OfficeBuild</title>
+	<meta name="description" content="From nothing to an application running on your computer, in a few commands">
+	<link rel="canonical" href="https://build.officefloor.net/make-an-application/">
+	<link rel="icon" href="/logo.svg" type="image/svg+xml">
+	<link rel="stylesheet" href="/docs.css">
+</head>
+<body>
+<header>
+	<div class="inner">
+		<a class="home" href="/"><img src="/logo.svg" alt="">OfficeBuild</a>
+		<nav aria-label="Sites">
+			<a href="https://cloud.officefloor.net">OfficeCloud</a>
+			<a href="https://authentication.officefloor.net">OfficeAuthentication</a>
+			<a href="https://framework.officefloor.net">OfficeFloor</a>
+			<a href="https://github.com/officefloor/OfficeAssistant/blob/main/docs/architecture.md">How it works</a>
+			<a href="https://github.com/officefloor/OfficeBuild">Source</a>
+		</nav>
+	</div>
+</header>
+<p class="notice"><span class="inner">The first release, 1.0.0, is on its way. Until it is on Maven Central, build it from its <a href="https://github.com/officefloor/OfficeBuild">source</a>.</span></p>
+<div class="inner page">
+<nav class="pages" aria-label="Pages">
+<h2>Tutorials</h2>
+<ul>
+<li><a href="/make-an-application/" aria-current="page">Make an application</a></li>
+<li><a href="/add-an-endpoint/">Add an endpoint</a></li>
+<li><a href="/add-a-component/">Add a component</a></li>
+<li><a href="/deploy-to-aws/">Deploy to AWS</a></li>
+<li><a href="/let-an-ai-build-it/">Let an AI build it</a></li>
+</ul>
+<h2>Reference</h2>
+<ul>
+<li><a href="/goals/">The Maven plugin's goals</a></li>
+</ul>
+</nav>
+<main>
+<h1 id="make-an-application">Make an application</h1>
+<p>You will have an application running on your computer as it would on AWS, with a front end, a back end and tests. No AWS account is needed.</p>
+<h2 id="what-you-need">What you need</h2>
+<ul>
+<li>Java 17 or later, and Maven 3.9</li>
+<li>Node 22, and pnpm</li>
+<li>Docker, which runs AWS Emulator</li>
+</ul>
+<h2 id="make-it">Make it</h2>
+<p>Unpack the template into a folder named after the application, here <code>my-shop</code>:</p>
+<pre><code class="language-bash">mvn org.apache.maven.plugins:maven-dependency-plugin:3.8.1:unpack \
+  -Dartifact=net.officefloor.build:template:1.0.0:zip \
+  -DoutputDirectory=my-shop
+cd my-shop
+</code></pre>
+<p>In <code>app/pom.xml</code>, give it its name, and the AWS Region it will be deployed to:</p>
+<pre><code class="language-xml">&lt;application&gt;my-shop&lt;/application&gt;
+&lt;region&gt;us-east-1&lt;/region&gt;
+</code></pre>
+<p>A name is lower case letters, digits and hyphens, starting with a letter, up to 40 long.</p>
+<h2 id="run-it">Run it</h2>
+<pre><code class="language-bash">./run-local
+</code></pre>
+<p>It is at <a href="https://localhost:8443">https://localhost:8443</a> until you press Ctrl+C. The certificate is made on your computer, so your browser asks you to accept it.
+The first run takes a few minutes longer, as it builds AWS Emulator&#39;s image. The emulator is then kept running, so the next run starts quickly.</p>
+<h2 id="what-you-have">What you have</h2>
+<div class="wide" tabindex="0"><table><thead><tr><th>Folder</th><th>Holds</th></tr>
+</thead><tbody><tr><td><code>app</code></td><td>The back end, in Java with <a href="https://framework.officefloor.net">OfficeFloor</a>, run on AWS Lambda. Each API path is a YAML file in <code>src/main/resources/officefloor/rest</code></td></tr>
+<tr><td><code>web</code></td><td>The front end, in TypeScript with React, TanStack Router and TanStack Query, built by Vite</td></tr>
+<tr><td><code>tests</code></td><td>Black box tests in Playwright, of the API and of the pages</td></tr>
+<tr><td><code>seed</code></td><td>The data it starts with each time it runs on your computer. Never deployed</td></tr>
+<tr><td><code>AGENTS.md</code></td><td>The guide an AI follows to work on it</td></tr>
+</tbody></table></div>
+<p><code>pom.xml</code> names one version, <code>officebuild-version</code>. It decides the version of every component, so no other is named.</p>
+<h2 id="test-it">Test it</h2>
+<p>Install what the tests use, once:</p>
+<pre><code class="language-bash">(cd tests &amp;&amp; pnpm install &amp;&amp; pnpm exec playwright install chromium)
+</code></pre>
+<p>Then build everything and run the tests, against the application running on AWS Emulator with the tests&#39; own data:</p>
+<pre><code class="language-bash">mvn install
+</code></pre>
+<p>Next, <a href="/add-an-endpoint/">add an endpoint</a>.</p>
+
+<p class="as">This page as <a href="/make-an-application.md">Markdown</a>, for an AI.</p>
+</main>
+</div>
+<footer><div class="inner">OfficeBuild is open source, under the <a href="https://github.com/officefloor/OfficeBuild/blob/main/LICENSE.txt">Apache 2.0 licence</a>. For an AI: <a href="/llms.txt">llms.txt</a> and <a href="/AGENTS.md">AGENTS.md</a>.</div></footer>
+</body>
+</html>
