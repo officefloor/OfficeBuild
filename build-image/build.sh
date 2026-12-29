@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Builds the release pipeline's build image for this version of the platform, tagged
-# public.ecr.aws/officefloor/officebuild:<version>, filled by building the template's
+# public.ecr.aws/u7x5u0t4/officebuild:<version>, filled by building the template's
 # application at that version. See The operations stack in docs/design.md.
 #
 # A SNAPSHOT takes the platform from the local Maven repository and @officefloor
@@ -76,7 +76,7 @@ if [[ "$VERSION" == *-SNAPSHOT ]]; then
 	}
 fi
 
-IMAGE="public.ecr.aws/officefloor/officebuild:$VERSION"
+IMAGE="public.ecr.aws/u7x5u0t4/officebuild:$VERSION"
 "$ENGINE" build --network host --build-arg "LOCAL_REGISTRY=$REGISTRY" \
 	--build-arg "OFFICEBUILD_VERSION=$VERSION" --tag "$IMAGE" "$CONTEXT"
 echo

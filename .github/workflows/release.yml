@@ -212,7 +212,7 @@ jobs:
     # Deploying is run in it, so it must hold the plugin and answer
     - name: It holds the platform
       run: |
-        docker run --rm --network none --entrypoint sh "public.ecr.aws/officefloor/officebuild:$VERSION" -c \
+        docker run --rm --network none --entrypoint sh "public.ecr.aws/u7x5u0t4/officebuild:$VERSION" -c \
           "mvn -v && node --version && pnpm --version && ls /root/.m2/repository/net/officefloor/build/officebuild-maven-plugin/$VERSION/*.jar"
 
     # ECR Public is only in us-east-1

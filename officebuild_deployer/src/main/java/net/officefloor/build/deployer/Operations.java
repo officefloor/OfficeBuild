@@ -24,7 +24,7 @@ public class Operations {
 	/**
 	 * Repository of the build images, tagged with the platform's version.
 	 */
-	public static final String IMAGE_REPOSITORY = "public.ecr.aws/officefloor/officebuild";
+	public static final String IMAGE_REPOSITORY = "public.ecr.aws/u7x5u0t4/officebuild";
 
 	/**
 	 * Name of the repository in the account's own ECR holding the build image

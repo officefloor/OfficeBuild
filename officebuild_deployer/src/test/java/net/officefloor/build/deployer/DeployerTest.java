@@ -840,7 +840,7 @@ public class DeployerTest {
 		assertEquals(CodePush.Status.GONE, deployer.push(project, "main").status());
 		assertEquals(CodePush.Status.GONE, deployer.fetch(project, "main").status());
 		assertEquals(CodePush.Status.GONE, deployer.deleteBranch(project, "main").status());
-		deployer.ensureOperations("1.0.0", "public.ecr.aws/officefloor/officebuild");
+		deployer.ensureOperations("1.0.0", "public.ecr.aws/u7x5u0t4/officebuild");
 		try {
 
 			// Pushed to the operations stack's repository

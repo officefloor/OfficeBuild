@@ -145,7 +145,7 @@ public class DeployMojoTest {
 
 		new net.officefloor.build.deployer.Deployer(new net.officefloor.build.deployer.Deployer.Configuration(base,
 				"push-goal-test", Region.US_EAST_1, emulatorAccess())).ensureOperations("1.0.0",
-						"public.ecr.aws/officefloor/officebuild");
+						"public.ecr.aws/u7x5u0t4/officebuild");
 		try {
 			infos.clear();
 			assertDoesNotThrow(() -> push(base, emulatorAccess(), infos).execute());

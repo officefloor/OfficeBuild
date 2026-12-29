@@ -9,7 +9,7 @@ Parameters:
   ImageRepository:
     Type: String
     Description: Repository of the build images, tagged with the platform's version
-    Default: public.ecr.aws/officefloor/officebuild
+    Default: public.ecr.aws/u7x5u0t4/officebuild
   DeployImage:
     Type: String
     Description: Image the deploy project runs, kept as Check version last set it

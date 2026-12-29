@@ -19,7 +19,7 @@ if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 	echo "Usage: $0 <version>, a released one such as 1.0.0: $VERSION" >&2
 	exit 1
 fi
-NAME="officefloor/officebuild"
+NAME="u7x5u0t4/officebuild"
 IMAGE="public.ecr.aws/$NAME:$VERSION"
 
 # Read as the release pipeline reads it, signed in as nobody
@@ -52,5 +52,5 @@ for _ in $(seq 30); do
 	fi
 	sleep 5
 done
-echo "Pushed $IMAGE, but it can not be read: $STATUS. Check the repository is public, with the alias officefloor" >&2
+echo "Pushed $IMAGE, but it can not be read: $STATUS. Check the repository is public" >&2
 exit 1

@@ -38,7 +38,7 @@ if [[ -z "$ENGINE" ]]; then
 fi
 
 VERSION="$(sed -n 's|.*<revision>\(.*\)</revision>.*|\1|p' ../platform/pom.xml | head -1)"
-IMAGE="public.ecr.aws/officefloor/officebuild:$VERSION"
+IMAGE="public.ecr.aws/u7x5u0t4/officebuild:$VERSION"
 if ! "$ENGINE" image inspect "$IMAGE" > /dev/null 2>&1; then
 	echo "No image $IMAGE. Build it first with $(pwd)/build.sh" >&2
 	exit 1
