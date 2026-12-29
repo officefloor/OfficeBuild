@@ -36,6 +36,11 @@ VERSION="${OFFICEBUILD_VERSION:-$(property revision)}"
 TEMPLATE_VERSION="$(property template-version)"
 M2="${OFFICEBUILD_M2:-${HOME}/.m2/repository}"
 TEMPLATE="$M2/net/officefloor/build/template/$TEMPLATE_VERSION/template-$TEMPLATE_VERSION.zip"
+if [[ ! -f "$TEMPLATE" && "$TEMPLATE_VERSION" != *-SNAPSHOT ]]; then
+	# Released, so built by nobody here
+	mvn -B -ntp -q org.apache.maven.plugins:maven-dependency-plugin:3.8.1:get -Dtransitive=false \
+		"-Dartifact=net.officefloor.build:template:$TEMPLATE_VERSION:zip" "-Dmaven.repo.local=$M2"
+fi
 if [[ ! -f "$TEMPLATE" ]]; then
 	echo "No template $TEMPLATE_VERSION in $M2. Install it with: mvn -f ~/OfficeTemplate/release/pom.xml install" >&2
 	exit 1
