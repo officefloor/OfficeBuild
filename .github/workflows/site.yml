@@ -53,7 +53,7 @@ jobs:
       - name: Build
         run: |
           mvn -B -ntp -f OfficeCloud/bom/pom.xml install -DskipTests
-          mvn -B -ntp -f OfficeAuthentication/bom/pom.xml install -DskipTests
+          mvn -B -ntp -f OfficeAuthentication/pom.xml install -DskipTests
           mvn -B -ntp -f OfficeBuild/bom/pom.xml install -DskipTests
 
       - uses: officefloor/officefloor.github.io/docs-site@main
