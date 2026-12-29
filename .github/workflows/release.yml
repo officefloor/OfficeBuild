@@ -11,6 +11,10 @@ name: Release to Maven Central
 # release, stamped into the platform as it is released, once PlatformTemplateTest
 # finds it agrees with the platform. The tag holds the stamp.
 #
+# Should it fail once Maven Central has it, tag the commit released if that is
+# missing, then run this with finish ticked. That never publishes to Maven
+# Central again, and does only what comes after.
+#
 # Publishes only the checksums Maven Central requires and no test jars, to keep
 # releases under Sonatype's monthly file count limit, which every OfficeFloor
 # project shares.
@@ -21,6 +25,10 @@ on:
       version:
         description: Version to release, such as 1.1.0. Leave empty for the version in development.
         required: false
+      finish:
+        description: Finish a release already on Maven Central, publishing its build image and moving main on
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -76,9 +84,32 @@ jobs:
         echo "release=$version" >> "$GITHUB_OUTPUT"
         echo "next=$major.$minor.$((patch + 1))-SNAPSHOT" >> "$GITHUB_OUTPUT"
 
+    # A version on Maven Central can never change, so it is released once only
+    - name: Whether it is on Maven Central
+      env:
+        VERSION: ${{ steps.version.outputs.release }}
+        FINISH: ${{ inputs.finish }}
+      run: |
+        STATUS="$(curl --silent --head --retry 3 --output /dev/null --write-out '%{http_code}' \
+          "https://repo.maven.apache.org/maven2/net/officefloor/build/platform/$VERSION/platform-$VERSION.pom")"
+        if [[ "$FINISH" == true ]]; then
+          if [[ "$STATUS" != 200 ]]; then
+            echo "$VERSION is not on Maven Central, so there is no release to finish: $STATUS" >&2
+            exit 1
+          fi
+          if ! git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" > /dev/null; then
+            echo "There is no tag v$VERSION. Tag the commit released first" >&2
+            exit 1
+          fi
+        elif [[ "$STATUS" == 200 ]]; then
+          echo "$VERSION is already on Maven Central. Tick finish to do what comes after" >&2
+          exit 1
+        fi
+
     # Without its build image, no application on the platform can go live, so
     # nothing goes out unless the image can follow
     - name: The build image can be published
+      if: ${{ !inputs.finish }}
       env:
         ROLE: ${{ vars.BUILD_IMAGE_ROLE }}
       run: |
@@ -90,6 +121,7 @@ jobs:
     # The template's latest release, stamped in, so the platform is locked to it.
     # PlatformTemplateTest, run as the platform is released, checks it agrees.
     - name: The template the platform is locked to
+      if: ${{ !inputs.finish }}
       id: template
       run: |
         template="$(git ls-remote --tags --refs https://github.com/officefloor/OfficeTemplate 'v*' \
@@ -104,6 +136,7 @@ jobs:
 
     # The platform names the versions applications use, so none may be a snapshot
     - name: The platform names only released versions
+      if: ${{ !inputs.finish }}
       run: |
         for property in officecloud-version officeauthentication-version template-version; do
           value="$(mvn -B -ntp -q -N -f platform/pom.xml help:evaluate -Dexpression=$property -DforceStdout)"
@@ -117,6 +150,7 @@ jobs:
     # A version published can never be changed, so each page its components name
     # must be there first. Run the Site workflow, then this again
     - name: Every page the components name is there
+      if: ${{ !inputs.finish }}
       run: |
         for URL in $(git ls-files '*pom.xml' | xargs sed -n 's|^\t<url>\(https://build\.officefloor\.net/.*\)</url>|\1|p' | sort -u); do
           curl --fail --silent --show-error --location --output /dev/null "$URL" || { echo "Missing: $URL" >&2; exit 1; }
@@ -126,6 +160,7 @@ jobs:
     # application made from the template on this platform, as people get. Without
     # tests, as the release after this runs them
     - name: No known flaws in what it, and an application, depend on
+      if: ${{ !inputs.finish }}
       env:
         RELEASE: ${{ steps.version.outputs.release }}
         TEMPLATE: ${{ steps.template.outputs.version }}
@@ -139,20 +174,24 @@ jobs:
 
     # The front end's checker, which the tests run, as test-local.sh installs it
     - name: Set up pnpm
+      if: ${{ !inputs.finish }}
       uses: pnpm/action-setup@v6
       with:
         version: 12.26.0
 
     - name: Set up Node
+      if: ${{ !inputs.finish }}
       uses: actions/setup-node@v7
       with:
         node-version: 22
 
     - name: Install the front end's checker
+      if: ${{ !inputs.finish }}
       run: pnpm install --frozen-lockfile
       working-directory: officebuild_quality/web
 
     - name: Release to Maven Central
+      if: ${{ !inputs.finish }}
       run: |
         mvn -B -ntp -f bom/pom.xml \
           -Drevision=${{ steps.version.outputs.release }} \
@@ -165,10 +204,12 @@ jobs:
         GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
 
     - name: Tag
+      if: ${{ !inputs.finish }}
       run: |
         git config user.name "github-actions[bot]"
         git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-        git commit -am "Release ${{ steps.version.outputs.release }}, locked to the template ${{ steps.template.outputs.version }}"
+        # Nothing to commit when main already names the template
+        git diff --quiet || git commit -am "Release ${{ steps.version.outputs.release }}, locked to the template ${{ steps.template.outputs.version }}"
         git tag "v${{ steps.version.outputs.release }}"
         git push origin "v${{ steps.version.outputs.release }}"
 
