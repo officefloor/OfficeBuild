@@ -62,12 +62,16 @@ public interface AwsAccess {
 	 * @return {@link AwsAccess}.
 	 */
 	static AwsAccess aws(AwsCredentialsProvider credentials) {
+
+		// Closing a client closes its credentials, if they can be. These are shared by
+		// every client, and renewed through a long deploy, so none is given that
+		AwsCredentialsProvider shared = () -> credentials.resolveCredentials();
 		return new AwsAccess() {
 
 			@Override
 			public <B extends AwsClientBuilder<B, C> & AwsSyncClientBuilder<B, C>, C> B configure(B builder,
 					Region region) {
-				builder.region(region).credentialsProvider(credentials)
+				builder.region(region).credentialsProvider(shared)
 						.httpClientBuilder(UrlConnectionHttpClient.builder());
 				return builder;
 			}
