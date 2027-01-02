@@ -325,6 +325,46 @@ public class DeployerTest {
 		};
 	}
 
+	/**
+	 * An application with no stack in <code>us-east-1</code> has its parts there
+	 * made without one, each giving and taking outputs as the stacks would.
+	 */
+	@UsesAwsEmulatorTest
+	public void edgeWithoutStacks(@TempDir Path directory) throws Exception {
+		CloudFormationTemplate main = new CloudFormationTemplate();
+		CloudFormationTemplate first = main.stack(FrontDoor.EDGE_FIRST_STACK, CloudFormationTemplate.US_EAST_1);
+		first.addResource(FrontDoor.WEB_ACL, "AWS::WAFv2::WebACL",
+				Map.of("Name", CloudFormationTemplate.sub("${AWS::StackName}"), "Scope", "CLOUDFRONT", "DefaultAction",
+						Map.of("Allow", Map.of()), "VisibilityConfig", Map.of("SampledRequestsEnabled", true,
+								"CloudWatchMetricsEnabled", true, "MetricName", "WebAcl"),
+						"Rules", List.of()));
+		first.output(FrontDoor.WEB_ACL_ARN_OUTPUT, CloudFormationTemplate.getAtt(FrontDoor.WEB_ACL, "Arn"));
+		main.addResource("Topic", "AWS::SNS::Topic", Map.of());
+		main.output("SeenFirewall", main.input(FrontDoor.EDGE_FIRST_STACK, FrontDoor.WEB_ACL_ARN_OUTPUT));
+		main.output(FrontDoor.DISTRIBUTION_ID_OUTPUT, "E123");
+		CloudFormationTemplate last = main.stack(FrontDoor.EDGE_LAST_STACK, CloudFormationTemplate.US_EAST_1);
+		last.addResource(FrontDoor.PLAN, "AWS::PricingPlanManager::Subscription", Map.of("PlanFamily", "CloudFront",
+				"PlanTier", "FREE", "ResourceArns",
+				List.of(last.input(CloudFormationTemplate.MAIN_STACK, FrontDoor.DISTRIBUTION_ID_OUTPUT),
+						last.input(FrontDoor.EDGE_FIRST_STACK, FrontDoor.WEB_ACL_ARN_OUTPUT))));
+		Path written = directory.resolve("deployment");
+		ApplicationAssembly.write(main, List.of(), written);
+
+		FakeEdge aws = new FakeEdge();
+		Deployer deployer = new Deployer(new Deployer.Configuration(written, "edge-test", Region.US_EAST_1,
+				emulatorAccess()).edgeParts(aws.parts()).timing(Duration.ofMillis(100), Duration.ofMinutes(2)));
+		try {
+			Deployer.Result result = deployer.deploy();
+			assertEquals(Map.of("Main", "edge-test"), result.getStackNames(), "No other stack");
+			String arn = aws.firewalls.get("edge-test-edgefirst").arn();
+			assertEquals(arn, result.getOutputs().get("Main").get("SeenFirewall"));
+			assertEquals(List.of("E123", arn), aws.plans.get(0).resourceArns());
+		} finally {
+			deployer.destroy();
+		}
+		assertEquals(List.of("create firewall", "create plan FREE", "cancel plan", "delete firewall"), aws.changes);
+	}
+
 	@UsesAwsEmulatorTest
 	public void deploysThenRemovesEverything(@TempDir Path directory) throws Exception {
 		List<String> progress = new ArrayList<>();
@@ -762,6 +802,43 @@ public class DeployerTest {
 				bounded);
 		String noRoles = "{\"Resources\":{\"Bucket\":{\"Type\":\"AWS::S3::Bucket\"}}}";
 		assertEquals(noRoles, Deployer.withBoundary(noRoles, "arn:aws:iam::1:policy/b"), "Unchanged");
+	}
+
+	@UsesAwsEmulatorTest
+	public void secretOfTheStackMadeOnceAndKept(@TempDir Path directory) throws Exception {
+		String application = "generated-test";
+		List<String> progress = new ArrayList<>();
+		List<String> seenKeys = new ArrayList<>();
+		for (String change : new String[] { "first", "second" }) {
+			CloudFormationTemplate main = new CloudFormationTemplate();
+			main.generatedParameter("DoorKey", "Secret");
+			main.addResource("Files", "AWS::S3::Bucket",
+					Map.of("Tags", List.of(Map.of("Key", "door", "Value", CloudFormationTemplate.ref("DoorKey")),
+							Map.of("Key", "change", "Value", change))));
+			main.output("FilesName", CloudFormationTemplate.ref("Files"));
+			Path written = directory.resolve(change);
+			ApplicationAssembly.write(main, List.of("app"), written);
+			Deployer deployer = new Deployer(new Deployer.Configuration(written, application, Region.US_EAST_1,
+					emulatorAccess()).progress(progress::add).timing(Duration.ofMillis(100), Duration.ofMinutes(2)));
+			deployer.deploy();
+			try (CloudFormationClient cloudFormation = emulator.client(CloudFormationClient.builder());
+					S3Client s3 = emulator.client(S3Client.builder())) {
+				String bucket = cloudFormation
+						.describeStacks((request) -> request.stackName(Deployer.stackName(application, "Main"))).stacks()
+						.get(0).outputs().get(0).outputValue();
+				Map<String, String> tags = new java.util.HashMap<>();
+				s3.getBucketTagging((request) -> request.bucket(bucket)).tagSet()
+						.forEach((tag) -> tags.put(tag.key(), tag.value()));
+				assertEquals(change, tags.get("change"), "Updated");
+				seenKeys.add(tags.get("door"));
+			}
+			if (change.equals("second")) {
+				deployer.destroy();
+			}
+		}
+		assertTrue(seenKeys.get(0).matches("[0-9a-f]{64}"), "Random, 32 bytes");
+		assertEquals(seenKeys.get(0), seenKeys.get(1), "Kept");
+		assertFalse(progress.toString().contains(seenKeys.get(0)), "Never told");
 	}
 
 	@UsesAwsEmulatorTest

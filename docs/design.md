@@ -423,6 +423,24 @@ Deploying writes what the work after deployment asked but got no answer into `de
 
 `Project.setRegion` sets the application's `<region>`, as the person chooses at the first release, adding it after the application's name if not there.
 
+### The parts in `us-east-1`
+
+CloudFront takes its firewall, and the certificate of the application's own domain, only from `us-east-1`. Its plan is managed there too. `deploy` makes these by calling each service, in `EdgeParts`, not through CloudFormation. Decided on 2 January 2027.
+
+**Why.** An account from AWS's new sign up is a member of an organisation whose service control policy refuses CloudFormation in `us-east-1`, so a person's first deploy would fail. The person can only change that policy by activating AWS's advanced features, which can not be undone. The same policy, which AWS publishes, allows WAF, Certificate Manager, CloudFront and its plan there.
+
+* **What to make is still described once, by OfficeCloud,** in the templates of the stacks `EdgeFirst` and `EdgeLast`. `EdgeParts` reads those, and gives the same outputs the stacks would. A kind of resource it does not know fails the deploy.
+* **An application with a stack there already keeps its stacks,** so nothing of a live application is made again.
+* **The alarm on requests and its topic are left out,** as the policy refuses both. Nothing takes its alerts yet, and AWS emails the account at 50%, 80% and 100% of the plan. Decide how the owner is told of growth before adding one.
+* **The firewall** is named `<application>-edgefirst`, as its stack would name it, and changed only when its rules differ.
+* **The certificate** is tagged `officebuild:application`, so one the person made is never used or removed. The record showing the domain is theirs is left in the hosted zone when the certificate is removed, as another certificate of the same domain uses the same record.
+* **The plan** is waited for, and a plan the person pays for is never changed or ended by a deploy. A free plan ends at once. A paid one ends with the month, and its distribution can not be removed until then, which `destroy` says.
+* **`destroy`** ends the plan before removing the distribution's stack, then removes the firewall and certificate. The parts are of the kinds `plan`, `firewall` and `certificate`.
+
+Tried by hand on 2 January 2027 in an account under that policy: the firewall and plan were made, changed and removed. Still to prove on AWS: `EdgeParts` itself, a certificate, and the release pipeline's build doing the same with its own rights.
+
+**Secrets a stack makes up.** A parameter listed in the manifest's `GeneratedParameters`, such as the key of CloudFront's doors, is given 32 random bytes the first time, then keeps its value, so it is never read back, saved elsewhere or logged. Left out when run locally, as there is no CloudFront.
+
 ### The operations stack
 
 Designed on 11 December 2026, for step 14.3 of Building it in OfficeAssistant's `docs/lifecycle.md`, after trying the pipeline and its narrow roles in a real account in step 14.2. See The release pipeline there for why.
@@ -443,7 +461,7 @@ Its outputs are `Version`, the operations stack's own version, a whole number Of
 **The roles.** Each may do only what it was found to need in step 14.2:
 
 * **Check version** may pull the repository, read the pipeline's artifacts, describe the build images, read and update the deploy project alone, and write its log.
-* **The build** may pull the repository and the build image, write its log, and change only the application's stacks, here and in `us-east-1`: reading what is deployed, with `GetTemplate`, and `CreateChangeSet` and `DeleteStack` only when `cloudformation:RoleArn` names the deploy role, so it can never change a stack with its own rights. It may pass the deploy role to CloudFormation alone, upload to the application's buckets, read and write secrets under `/officecloud/`, list and delete them only under the application's own `/officecloud/<application>/`, and make the calls of the work after deployment: five Cognito calls on the account's user pools, the storage bucket's CORS, SES's identities, and connecting to the account's DSQL clusters as their admin, `dsql:DbConnectAdmin`, to apply the database's migrations. AWS names the clusters, so the application can not. It may never touch the operations stack.
+* **The build** may pull the repository and the build image, write its log, and change only the application's stacks, here and in `us-east-1`: reading what is deployed, with `GetTemplate`, and `CreateChangeSet` and `DeleteStack` only when `cloudformation:RoleArn` names the deploy role, so it can never change a stack with its own rights. It may pass the deploy role to CloudFormation alone, upload to the application's buckets, read and write secrets under `/officecloud/`, list and delete them only under the application's own `/officecloud/<application>/`, and make the calls of the work after deployment: five Cognito calls on the account's user pools, the storage bucket's CORS, SES's identities, and connecting to the account's DSQL clusters as their admin, `dsql:DbConnectAdmin`, to apply the database's migrations. AWS names the clusters, so the application can not. It makes the parts in `us-east-1` with its own rights: the application's firewall by name, certificates only with the application's tag, adding only the CNAME records whose names start with `_`, and CloudFront's plan, never approving one that is paid for. It may never touch the operations stack.
 * **The deploy role**, which CloudFormation takes, may use the services OfficeCloud's components make, named by the application where AWS allows: roles, functions, log groups, buckets, tables and the schedules keeping functions' snapshots beginning with the application's name. Cognito, CloudFront, WAF, SES, DSQL, SNS, CloudWatch alarms and the pricing plan are named by AWS, so are not. It may make a role, or change one's policies, only when the role carries the boundary, and may never remove a boundary. It may never touch the operations stack, its roles or the repository, and may never make an IAM user or access key.
 * **The boundary** allows what the application's functions do: their own logs, invoking functions, the application's tables and buckets, secrets under `/officecloud/`, Cognito, SES sending and DSQL connecting. It allows nothing of IAM. So bad code reaching `main` can make only a function that does what an application's function may.
 * **The pipeline's** may read the repository and the artifacts, and start and follow the two builds.

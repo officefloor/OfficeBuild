@@ -120,6 +120,17 @@ class LocalStack {
 		Set<String> leftOut = new LinkedHashSet<>(notRunLocally);
 		leftOut.retainAll(resources.keySet());
 
+		// Secrets of the hosting, such as the one CloudFront sends the function
+		// with each request. Nothing sends it locally, so the function is not given
+		// it, as it would refuse every request
+		Set<String> hidden = new LinkedHashSet<>();
+		for (Map.Entry<String, Object> parameter : ((Map<String, Object>) template.getOrDefault("Parameters",
+				Map.of())).entrySet()) {
+			if (Boolean.TRUE.equals(((Map<String, Object>) parameter.getValue()).get("NoEcho"))) {
+				hidden.add(parameter.getKey());
+			}
+		}
+
 		// What the hosting gives the function, and where it sends requests
 		List<Function> functions = new ArrayList<>();
 		Map<String, Object> outputs = new LinkedHashMap<>();
@@ -134,6 +145,11 @@ class LocalStack {
 				Map<String, Object> variables = (Map<String, Object>) ((Map<String, Object>) properties
 						.getOrDefault("Environment", Map.of())).getOrDefault("Variables", Map.of());
 				for (Map.Entry<String, Object> variable : variables.entrySet()) {
+					Set<String> secrets = references(variable.getValue(), new LinkedHashSet<>());
+					secrets.retainAll(hidden);
+					if (!secrets.isEmpty()) {
+						continue;
+					}
 					if (variable.getValue() instanceof String) {
 						function.environment.put(variable.getKey(), (String) variable.getValue());
 					} else {

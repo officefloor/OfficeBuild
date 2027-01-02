@@ -48,12 +48,12 @@
 		<gpg-version>3.2.8</gpg-version>
 		<central-publishing-version>0.12.0</central-publishing-version>
 		<revision>1.0.1-SNAPSHOT</revision>
-		<officecloud-version>1.0.0</officecloud-version>
+		<officecloud-version>1.0.1-SNAPSHOT</officecloud-version>
 		<officeauthentication-version>1.0.0</officeauthentication-version>
 		<!-- The template new applications start from, released on its own -->
 		<template-version>1.0.1-SNAPSHOT</template-version>
-		<!-- The front end's Vite plugin, @officefloor/officecloud-vite, released with OfficeCloud -->
-		<officecloud-vite-version>${officecloud-version}</officecloud-vite-version>
+		<!-- The front end's Vite plugin, @officefloor/officecloud-vite, as the template's lock file names it -->
+		<officecloud-vite-version>1.0.0</officecloud-vite-version>
 		<!-- Playwright, which the template's black box tests name, and OfficeAssistant's image installs the browser of -->
 		<playwright-version>1.66.0</playwright-version>
 		<flatten-maven-version>1.10.0</flatten-maven-version>

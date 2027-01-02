@@ -69,6 +69,35 @@ public class TakeDownTest {
 	@TempDir
 	Path deployment;
 
+	/**
+	 * What is in <code>us-east-1</code> without a stack is found and removed, the
+	 * plan before the distribution's stack.
+	 */
+	@UsesAwsEmulatorTest
+	public void takesDownEdgeWithoutStacks() throws Exception {
+		FakeEdge aws = new FakeEdge();
+		String application = "takedown-edge";
+		aws.parts().deploy(application, "EdgeFirst",
+				"{\"Resources\":{\"WebAcl\":{\"Type\":\"AWS::WAFv2::WebACL\",\"Properties\":{\"Name\":"
+						+ "{\"Fn::Sub\":\"${AWS::StackName}\"},\"DefaultAction\":{\"Allow\":{}},\"Rules\":[]}}}}",
+				java.util.Map.of());
+		aws.parts().deploy(application, "EdgeLast",
+				"{\"Resources\":{\"Plan\":{\"Type\":\"AWS::PricingPlanManager::Subscription\",\"Properties\":"
+						+ "{\"PlanFamily\":\"CloudFront\",\"PlanTier\":\"FREE\",\"ResourceArns\":[{\"Ref\":\"Arn\"}]}}}}",
+				java.util.Map.of("Arn", aws.firewalls.get(application + "-edgefirst").arn()));
+		aws.changes.clear();
+		TakeDown takeDown = new TakeDown(application, Region.US_EAST_1, DeployerTest.emulatorAccess(emulator),
+				(message) -> {
+				}).edgeParts(aws.parts()).waits(Duration.ZERO, Duration.ofMillis(100), Duration.ofMinutes(1));
+		TakeDown.Result found = takeDown.run(null);
+		assertEquals(TakeDown.Status.CONFIRM_NEEDED, found.status());
+		assertEquals(List.of("plan", "firewall"), found.found().stream().map(TakeDown.Part::kind).toList());
+		assertEquals(List.of(), aws.changes, "Nothing removed");
+		assertEquals(TakeDown.Status.REMOVED, takeDown.run(application).status());
+		assertEquals(List.of("cancel plan", "delete firewall"), aws.changes);
+		assertEquals(TakeDown.Status.NOTHING_FOUND, takeDown.run(application).status());
+	}
+
 	@UsesAwsEmulatorTest
 	public void takesDown() throws Exception {
 		try {

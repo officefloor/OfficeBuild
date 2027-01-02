@@ -310,6 +310,48 @@ Resources:
                 Resource: !GetAtt DeployRole.Arn
                 Condition:
                   StringEquals: { iam:PassedToService: cloudformation.amazonaws.com }
+              # The parts CloudFront takes only from us-east-1, made without a stack, as an account from
+              # AWS's new sign up is refused CloudFormation there: the firewall, named by the application
+              - Effect: Allow
+                Action: [wafv2:CreateWebACL, wafv2:GetWebACL, wafv2:UpdateWebACL, wafv2:DeleteWebACL]
+                Resource: !Sub arn:aws:wafv2:us-east-1:${AWS::AccountId}:global/webacl/${Application}-edgefirst/*
+              # The certificate of the application's own domain, tagged with the application
+              - Effect: Allow
+                Action: [acm:RequestCertificate, acm:AddTagsToCertificate]
+                Resource: "*"
+                Condition:
+                  StringEquals: { "aws:RequestTag/officebuild:application": !Ref Application }
+              - Effect: Allow
+                Action: acm:DeleteCertificate
+                Resource: !Sub arn:aws:acm:us-east-1:${AWS::AccountId}:certificate/*
+                Condition:
+                  StringEquals: { "aws:ResourceTag/officebuild:application": !Ref Application }
+              # Only the record showing a certificate's domain is the person's, whose name starts with _
+              - Effect: Allow
+                Action: route53:ChangeResourceRecordSets
+                Resource: arn:aws:route53:::hostedzone/*
+                Condition:
+                  ForAllValues:StringLike: { route53:ChangeResourceRecordSetsNormalizedRecordNames: "_*" }
+                  ForAllValues:StringEquals:
+                    route53:ChangeResourceRecordSetsRecordTypes: CNAME
+                    route53:ChangeResourceRecordSetsActions: UPSERT
+              # CloudFront's plan, named by AWS, never approving one that is paid for
+              - Effect: Allow
+                Action:
+                  - wafv2:ListWebACLs
+                  - acm:ListCertificates
+                  - acm:DescribeCertificate
+                  - acm:ListTagsForCertificate
+                  - pricingplanmanager:CreateSubscription
+                  - pricingplanmanager:CancelSubscription
+                  - pricingplanmanager:GetSubscription
+                  - pricingplanmanager:ListSubscriptions
+                  - freetier:GetAccountPlanState
+                  - cloudwatch:GetMetricData
+                  - shield:ListProtections
+                  - cloudfront:GetDistribution
+                  - cloudfront:GetDistributionConfig
+                Resource: "*"
               # The code's upload, large templates, and the front end's files
               - Effect: Allow
                 Action: [s3:PutObject, s3:GetObject, s3:DeleteObject, s3:AbortMultipartUpload]
@@ -482,7 +524,7 @@ Resources:
 Outputs:
   Version:
     Description: Version of the operations stack, raised by OfficeBuild as it changes
-    Value: "2"
+    Value: "3"
   Pipeline:
     Value: !Ref Pipeline
   DeployRole:

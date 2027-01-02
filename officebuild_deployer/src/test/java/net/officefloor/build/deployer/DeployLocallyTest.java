@@ -115,6 +115,9 @@ public class DeployLocallyTest {
 		variables.put("FIXED", "fixed-value");
 		variables.put("TABLE", CloudFormationTemplate.ref("Table"));
 		variables.put("OFFICECLOUD_ORIGIN", CloudFormationTemplate.ref(FrontDoor.ORIGIN_PARAMETER));
+		// What CloudFront sends with each request, which nothing sends locally
+		main.generatedParameter(FrontDoor.DOOR_KEY_PARAMETER, "Secret of the hosting");
+		variables.put("OFFICECLOUD_DOOR_KEY", CloudFormationTemplate.ref(FrontDoor.DOOR_KEY_PARAMETER));
 		main.addResource("FunctionApp", "AWS::Lambda::Function",
 				Map.of("Handler", "app.Handler::handleRequest", "Code",
 						Map.of("S3Bucket", CloudFormationTemplate.ref("CodeBucket")), "LoggingConfig",
@@ -234,6 +237,7 @@ public class DeployLocallyTest {
 		assertEquals("app.Handler::handleRequest", function.getHandler());
 		assertEquals("fixed-value", function.getEnvironment().get("FIXED"));
 		assertEquals(ORIGIN, function.getEnvironment().get("OFFICECLOUD_ORIGIN"));
+		assertFalse(function.getEnvironment().containsKey("OFFICECLOUD_DOOR_KEY"), "Or it would refuse every request");
 		assertEquals("/aws/lambda/local-test-app", function.getLogGroup());
 		assertTrue(result.isFrontEnd());
 		assertEquals(List.of("/auth/", "/api/"), result.getFunctionPaths());

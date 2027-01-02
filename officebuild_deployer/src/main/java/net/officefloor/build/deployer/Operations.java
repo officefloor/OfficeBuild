@@ -19,7 +19,7 @@ public class Operations {
 	 * Version of the operations stack, raised as it changes, so an older one is
 	 * upgraded. Matches the <code>Version</code> output of its template.
 	 */
-	public static final int VERSION = 2;
+	public static final int VERSION = 3;
 
 	/**
 	 * Repository of the build images, tagged with the platform's version.

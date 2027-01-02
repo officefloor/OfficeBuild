@@ -45,18 +45,25 @@ class Manifest {
 		final Map<String, String> parameterDefaults;
 
 		/**
+		 * Parameters given a random secret, made once and kept by the stack.
+		 */
+		final List<String> generatedParameters;
+
+		/**
 		 * Resources left out when the application runs locally.
 		 */
 		final List<String> notRunLocally;
 
 		private Stack(String key, String region, String templateBody, List<Map<String, String>> inputs,
-				List<String> parameters, Map<String, String> parameterDefaults, List<String> notRunLocally) {
+				List<String> parameters, Map<String, String> parameterDefaults, List<String> generatedParameters,
+				List<String> notRunLocally) {
 			this.key = key;
 			this.region = region;
 			this.templateBody = templateBody;
 			this.inputs = inputs;
 			this.parameters = parameters;
 			this.parameterDefaults = parameterDefaults;
+			this.generatedParameters = generatedParameters;
 			this.notRunLocally = notRunLocally;
 		}
 
@@ -198,6 +205,7 @@ class Manifest {
 			}
 			stacks.add(new Stack((String) entry.get("Stack"), (String) entry.get("Region"), body, List.copyOf(inputs),
 					List.copyOf((List<String>) entry.getOrDefault("Parameters", List.of())), Map.copyOf(defaults),
+					List.copyOf((List<String>) entry.getOrDefault("GeneratedParameters", List.of())),
 					List.copyOf((List<String>) entry.getOrDefault("NotRunLocally", List.of()))));
 		}
 		this.stacks = List.copyOf(stacks);

@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -101,6 +102,12 @@ public class Deployer {
 	private static final SecureRandom RANDOM = new SecureRandom();
 
 	/**
+	 * Given in place of a parameter's value for a random secret the stack keeps,
+	 * made only once. Compared by identity, so no value is taken for it.
+	 */
+	private static final String GENERATED = new String("generated");
+
+	/**
 	 * What to deploy, and where.
 	 */
 	public static class Configuration {
@@ -136,6 +143,12 @@ public class Deployer {
 		 * Address of CodePipeline, or <code>null</code> for AWS's.
 		 */
 		private URI pipelineEndpoint = null;
+
+		/**
+		 * Parts of <code>us-east-1</code> to use without looking for stacks there,
+		 * given in tests, as AWS Emulator has none of them.
+		 */
+		private EdgeParts edgeParts = null;
 
 		private Duration pollInterval = Duration.ofSeconds(5);
 
@@ -283,6 +296,11 @@ public class Deployer {
 		public Configuration timing(Duration pollInterval, Duration stackTimeout) {
 			this.pollInterval = pollInterval;
 			this.stackTimeout = stackTimeout;
+			return this;
+		}
+
+		Configuration edgeParts(EdgeParts edgeParts) {
+			this.edgeParts = edgeParts;
 			return this;
 		}
 	}
@@ -978,9 +996,22 @@ public class Deployer {
 		Map<String, Map<String, String>> outputs = new LinkedHashMap<>();
 		String address = null;
 		boolean isEmulator = this.isEmulator();
+		EdgeParts edgeParts = this.edgeParts(manifest).orElse(null);
 		for (Manifest.Stack stack : manifest.stacks) {
 			String name = stackName(this.configuration.application, stack.key);
 			Region region = this.region(stack);
+
+			// Made without a stack, each given the outputs of those before
+			if ((edgeParts != null) && EdgeParts.isEdge(stack.key)) {
+				outputs.put(stack.key, edgeParts.deploy(this.configuration.application, stack.key, stack.templateBody,
+						inputs(stack, outputs, null)));
+				if (FrontDoor.EDGE_LAST_STACK.equals(stack.key)) {
+					edgeParts.removeUnusedCertificates(this.configuration.application,
+							outputs.getOrDefault(FrontDoor.EDGE_FIRST_STACK, Map.of())
+									.get(FrontDoor.CERTIFICATE_ARN_OUTPUT));
+				}
+				continue;
+			}
 
 			// AWS Emulator has no hosting, such as CloudFront, so it is left out, as
 			// when run locally, and the application has no address
@@ -1001,22 +1032,13 @@ public class Deployer {
 				templateBody = withBoundary(templateBody, this.configuration.permissionsBoundary);
 			}
 			stackNames.put(stack.key, name);
-			Map<String, String> given = new LinkedHashMap<>();
-			for (Map<String, String> input : stack.inputs) {
-				if ((used != null) && !used.contains(input.get("Parameter"))) {
-					continue;
-				}
-				String value = outputs.getOrDefault(input.get("Stack"), Map.of()).get(input.get("Output"));
-				if (value == null) {
-					throw new IllegalStateException("Stack " + input.get("Stack") + " gave no output "
-							+ input.get("Output") + " for " + stack.key);
-				}
-				given.put(input.get("Parameter"), value);
-			}
+			Map<String, String> given = inputs(stack, outputs, used);
 			Map<String, String> existingOutputs = this.existingOutputs(region, name);
 			for (String parameter : stackParameters) {
 				if (given.containsKey(parameter)) {
 					continue;
+				} else if (stack.generatedParameters.contains(parameter)) {
+					given.put(parameter, GENERATED);
 				} else if (parameters.containsKey(parameter)) {
 					given.put(parameter, parameters.get(parameter));
 				} else if (FrontDoor.ORIGIN_PARAMETER.equals(parameter)
@@ -1354,6 +1376,8 @@ public class Deployer {
 			for (String parameter : local.parameters) {
 				if (given.containsKey(parameter)) {
 					continue;
+				} else if (stack.generatedParameters.contains(parameter)) {
+					given.put(parameter, GENERATED);
 				} else if (FrontDoor.ORIGIN_PARAMETER.equals(parameter)) {
 					given.put(parameter, origin);
 				} else if (!stack.parameterDefaults.containsKey(parameter)) {
@@ -2055,6 +2079,67 @@ public class Deployer {
 				: this.context(manifest, outputs, outputs.get(FrontDoor.ADDRESS_OUTPUT), Map.of());
 	}
 
+	/**
+	 * Obtains the values a stack is given from the outputs of those before it.
+	 *
+	 * @param used Parameters the stack has, or <code>null</code> for all.
+	 */
+	private static Map<String, String> inputs(Manifest.Stack stack, Map<String, Map<String, String>> outputs,
+			Set<String> used) {
+		Map<String, String> given = new LinkedHashMap<>();
+		for (Map<String, String> input : stack.inputs) {
+			if ((used != null) && !used.contains(input.get("Parameter"))) {
+				continue;
+			}
+			String value = outputs.getOrDefault(input.get("Stack"), Map.of()).get(input.get("Output"));
+			if (value == null) {
+				throw new IllegalStateException("Stack " + input.get("Stack") + " gave no output " + input.get("Output")
+						+ " for " + stack.key);
+			}
+			given.put(input.get("Parameter"), value);
+		}
+		return given;
+	}
+
+	/**
+	 * Obtains what makes the parts of <code>us-east-1</code> without a stack, for
+	 * an application with no stack there already.
+	 *
+	 * @return {@link EdgeParts}, or empty when its stacks are used.
+	 */
+	private Optional<EdgeParts> edgeParts(Manifest manifest) {
+		if (this.configuration.edgeParts != null) {
+			return Optional.of(this.configuration.edgeParts);
+		}
+		if (this.isEmulator() || manifest.stacks.stream().noneMatch((stack) -> EdgeParts.isEdge(stack.key))
+				|| isEdgeStack(this.configuration.access, this.configuration.application)) {
+			return Optional.empty();
+		}
+		return Optional.of(EdgeParts.of(this.configuration.access, this.configuration.progress,
+				this.configuration.pollInterval, this.configuration.stackTimeout));
+	}
+
+	/**
+	 * Indicates whether the application has a stack in <code>us-east-1</code>. It
+	 * has none where the account's organisation refuses CloudFormation there.
+	 */
+	static boolean isEdgeStack(AwsAccess access, String application) {
+		try (CloudFormationClient cloudFormation = access.configure(CloudFormationClient.builder(), EdgeParts.REGION)
+				.build()) {
+			for (String key : List.of(FrontDoor.EDGE_FIRST_STACK, FrontDoor.EDGE_LAST_STACK)) {
+				if (describe(cloudFormation, stackName(application, key)) != null) {
+					return true;
+				}
+			}
+			return false;
+		} catch (CloudFormationException ex) {
+			if (EdgeParts.isRefusedByOrganisation(ex)) {
+				return false;
+			}
+			throw ex;
+		}
+	}
+
 	private Region region(Manifest.Stack stack) {
 		return (stack.region == null) ? this.configuration.region : Region.of(stack.region);
 	}
@@ -2506,7 +2591,11 @@ public class Deployer {
 				}
 			}
 			List<Parameter> given = new ArrayList<>();
-			parameters.forEach((key, value) -> given.add(Parameter.builder().parameterKey(key).parameterValue(value).build()));
+			Set<String> deployedParameters = new HashSet<>();
+			if (existing != null) {
+				existing.parameters().forEach((parameter) -> deployedParameters.add(parameter.parameterKey()));
+			}
+			parameters.forEach((key, value) -> given.add(parameter(key, value, deployedParameters)));
 
 			// The change set
 			String changeSetName = "officecloud-" + Long.toString(System.currentTimeMillis(), 36);
@@ -2540,6 +2629,29 @@ public class Deployer {
 					true, parts);
 			return outputs(stack);
 		}
+	}
+
+	/**
+	 * Obtains a parameter to deploy with. A generated secret is made the first
+	 * time, then kept by the stack, which never shows it, so it is never read
+	 * back, saved elsewhere or logged.
+	 *
+	 * @param key      Parameter.
+	 * @param value    Value, or {@link #GENERATED}.
+	 * @param deployed Parameters the stack as deployed has.
+	 * @return {@link Parameter}.
+	 */
+	private static Parameter parameter(String key, String value, Set<String> deployed) {
+		Parameter.Builder parameter = Parameter.builder().parameterKey(key);
+		if (value != GENERATED) {
+			return parameter.parameterValue(value).build();
+		}
+		if (deployed.contains(key)) {
+			return parameter.usePreviousValue(true).build();
+		}
+		byte[] secret = new byte[32];
+		RANDOM.nextBytes(secret);
+		return parameter.parameterValue(HexFormat.of().formatHex(secret)).build();
 	}
 
 	/**
@@ -2938,8 +3050,22 @@ public class Deployer {
 		String keptSecretsPath = (manifest.secretsPath == null) ? this.keptSecretsPath() : null;
 		List<Manifest.Stack> stacks = new ArrayList<>(manifest.stacks);
 		Collections.reverse(stacks);
+		EdgeParts edgeParts = this.edgeParts(manifest).orElse(null);
+		List<TakeDown.Part> parts = (edgeParts == null) ? List.of() : edgeParts.find(this.configuration.application);
+		for (TakeDown.Part part : parts) {
+			if (EdgeParts.PLAN.equals(part.kind())) {
+				edgeParts.remove(part); // as a distribution on a plan can not be removed
+			}
+		}
 		for (Manifest.Stack stack : stacks) {
-			this.removeStack(this.region(stack), stackName(this.configuration.application, stack.key));
+			if ((edgeParts == null) || !EdgeParts.isEdge(stack.key)) {
+				this.removeStack(this.region(stack), stackName(this.configuration.application, stack.key));
+			}
+		}
+		for (TakeDown.Part part : parts) {
+			if (!EdgeParts.PLAN.equals(part.kind())) {
+				edgeParts.remove(part);
+			}
 		}
 
 		// Every secret under the application's own path, else only those it declared

@@ -16,6 +16,7 @@ import software.amazon.awssdk.awscore.client.builder.AwsClientBuilder;
 import software.amazon.awssdk.awscore.client.builder.AwsSyncClientBuilder;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.CloudFormationException;
 import software.amazon.awssdk.services.cloudformation.model.StackEvent;
 import software.amazon.awssdk.services.cloudformation.model.StackResourceSummary;
 import software.amazon.awssdk.services.cloudwatchlogs.CloudWatchLogsClient;
@@ -102,8 +103,9 @@ public class TakeDown {
 	 *
 	 * @param kind   Kind: <code>stack</code>, <code>repository</code>,
 	 *               <code>bucket</code>, <code>table</code>,
-	 *               <code>log_group</code>, <code>role</code> or
-	 *               <code>secret</code>.
+	 *               <code>log_group</code>, <code>role</code>,
+	 *               <code>secret</code>, <code>firewall</code>,
+	 *               <code>certificate</code> or <code>plan</code>.
 	 * @param name   Name.
 	 * @param region Region, or <code>null</code> for IAM and S3, which are
 	 *               global.
@@ -154,6 +156,12 @@ public class TakeDown {
 	private Path deployment = null;
 
 	private boolean isDeleteRepository = false;
+
+	/**
+	 * Parts of <code>us-east-1</code> made without a stack, given in tests, as
+	 * AWS Emulator has none of them.
+	 */
+	private EdgeParts edgeParts = null;
 
 	private Duration roleWait = Duration.ofSeconds(15);
 
@@ -215,6 +223,23 @@ public class TakeDown {
 		return this;
 	}
 
+	TakeDown edgeParts(EdgeParts edgeParts) {
+		this.edgeParts = edgeParts;
+		return this;
+	}
+
+	/**
+	 * Obtains the parts of <code>us-east-1</code> made without a stack, unless the
+	 * application's stacks are there.
+	 */
+	private EdgeParts edgeParts() {
+		if ((this.edgeParts == null) && this.access.getEndpoint().isEmpty()
+				&& !Deployer.isEdgeStack(this.access, this.application)) {
+			this.edgeParts = EdgeParts.of(this.access, this.progress, this.pollInterval, this.stackTimeout);
+		}
+		return this.edgeParts;
+	}
+
 	/**
 	 * Finds what is named after the application, then removes it if confirmed.
 	 *
@@ -234,6 +259,17 @@ public class TakeDown {
 			return new Result(Status.CONFIRM_NEEDED, found, List.of());
 		}
 
+		// The plan first, as a distribution on one can not be removed
+		for (Part part : found) {
+			if (EdgeParts.PLAN.equals(part.kind())) {
+				try {
+					this.edgeParts.remove(part);
+				} catch (Exception ex) {
+					return new Result(Status.STACK_NOT_REMOVED, found, List.of(part.failed(ex.getMessage())));
+				}
+			}
+		}
+
 		// Remove the stacks, as a role of its own
 		String role = this.makeRole();
 		try {
@@ -250,7 +286,8 @@ public class TakeDown {
 		}
 
 		// Then the rest found, and what the stacks left
-		List<Part> rest = new ArrayList<>(found.stream().filter((part) -> !"stack".equals(part.kind())).toList());
+		List<Part> rest = new ArrayList<>(found.stream().filter((part) -> !"stack".equals(part.kind())
+				&& !EdgeParts.PLAN.equals(part.kind())).toList());
 		rest.addAll(this.findLeft(found));
 		List<Part> left = new ArrayList<>();
 		for (Part part : rest) {
@@ -290,7 +327,18 @@ public class TakeDown {
 				if ((existing != null) && !"DELETE_COMPLETE".equals(existing.stackStatusAsString())) {
 					found.add(new Part("stack", stack[1], stack[0]));
 				}
+			} catch (CloudFormationException ex) {
+				if (!edge.equals(stack[0]) || !EdgeParts.isRefusedByOrganisation(ex)) {
+					throw ex;
+				}
+				// No stack can be there
 			}
+		}
+
+		// What is there in place of the stacks
+		EdgeParts edgeParts = this.edgeParts();
+		if (edgeParts != null) {
+			found.addAll(edgeParts.find(this.application));
 		}
 
 		// The code's repository, only if asked
@@ -397,6 +445,11 @@ public class TakeDown {
 							}
 							others.add(name);
 						});
+			} catch (CloudFormationException ex) {
+				if (!CloudFormationTemplate.US_EAST_1.equals(stackRegion) || !EdgeParts.isRefusedByOrganisation(ex)) {
+					throw ex;
+				}
+				// No stack can be there
 			}
 		}
 		return new ArrayList<>(others);
@@ -528,6 +581,7 @@ public class TakeDown {
 	 */
 	private void remove(Part part) throws Exception {
 		switch (part.kind()) {
+		case EdgeParts.FIREWALL, EdgeParts.CERTIFICATE -> this.edgeParts.remove(part);
 		case "repository" -> {
 			try (CodeCommitClient codeCommit = this.client(CodeCommitClient.builder(), this.region)) {
 				this.progress.accept("Removing the code's repository " + part.name());
