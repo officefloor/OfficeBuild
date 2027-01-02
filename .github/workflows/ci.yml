@@ -3,8 +3,10 @@ name: CI
 # Builds and tests on every push to main and every pull request, as
 # test-local.sh does on this computer. Also daily, as the template moves forward
 # on its own with Dependabot, so a shared version it moved past the platform's,
-# such as Playwright, is found here, before the platform is released. The parts this repository depends on are
-# built from their main branches first, as OfficeBootstrap's build-all.sh does.
+# such as Playwright, is found here, before the platform is released.
+# What this repository depends on comes from Maven Central, or is built from its
+# project's latest while the version named is not there yet (unreleased.sh).
+# Releasing (release.yml) only ever uses Maven Central.
 # Branch protection on main requires this to pass, so Dependabot's updates are
 # merged only once tested (dependabot-auto-merge.yml).
 
@@ -39,24 +41,6 @@ jobs:
       with:
         path: OfficeBuild
 
-    - name: Check out OfficeCloud
-      uses: actions/checkout@v7
-      with:
-        repository: officefloor/OfficeCloud
-        path: OfficeCloud
-
-    - name: Check out OfficeAuthentication
-      uses: actions/checkout@v7
-      with:
-        repository: officefloor/OfficeAuthentication
-        path: OfficeAuthentication
-
-    - name: Check out OfficeTemplate
-      uses: actions/checkout@v7
-      with:
-        repository: officefloor/OfficeTemplate
-        path: OfficeTemplate
-
     - name: Set up JDK 17
       uses: actions/setup-java@v6
       with:
@@ -74,27 +58,16 @@ jobs:
       with:
         node-version: 22
 
-    # OfficeCloud's build-local.sh publishes its Vite plugin to a local registry,
-    # as on this computer. pnpm takes @officefloor packages from there
-    - name: Point pnpm at the local registry
-      run: |
-        mkdir -p ~/.config/pnpm
-        cat > ~/.config/pnpm/config.yaml <<'EOF'
-        registries:
-          "@officefloor": http://127.0.0.1:4873/
-        minimumReleaseAgeExclude:
-          - "@officefloor/*"
-        EOF
+    # The cache may hold what an earlier run built, so is never used for these
+    - name: Clear OfficeFloor's projects from the cache
+      run: rm -rf ~/.m2/repository/net/officefloor
 
-    # Every part is built before any is tested, in the order of OfficeBootstrap's
-    # build-all.sh, as some tests use parts built after their own
-    - name: Build the parts, as build-all.sh does
-      run: |
-        for PART in OfficeCloud OfficeAuthentication OfficeTemplate OfficeBuild; do
-          echo "::group::Build $PART"
-          "./$PART/build-local.sh"
-          echo "::endgroup::"
-        done
+    - name: Get ready what it depends on, building what is not on Maven Central
+      run: ./OfficeBuild/.github/unreleased.sh
+
+    # Built before it is tested, as some tests use parts built after their own
+    - name: Build OfficeBuild
+      run: ./OfficeBuild/build-local.sh
 
     - name: Test OfficeBuild
       run: ./OfficeBuild/test-local.sh
