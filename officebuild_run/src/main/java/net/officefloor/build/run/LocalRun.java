@@ -592,6 +592,7 @@ public class LocalRun implements AutoCloseable {
 				standIn.getRoutes().forEach(url::route);
 				standInEnvironment.putAll(standIn.getEnvironment());
 			}
+			deployed.getSchedules().forEach(url::schedule);
 			LocalMessages messages = new LocalMessages(this.standIns);
 			if (messages.isCaught()) {
 				url.route(LocalMessages.PATH, messages);

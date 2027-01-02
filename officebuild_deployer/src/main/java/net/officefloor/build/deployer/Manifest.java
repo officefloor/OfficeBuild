@@ -135,6 +135,12 @@ class Manifest {
 	 */
 	final List<SignIn> signIns;
 
+	/**
+	 * Path of each piece of work on a schedule, with how often. Its stacks hold a
+	 * rule for each, which are not run locally, so a timer calls them there.
+	 */
+	final Map<String, java.time.Duration> schedules;
+
 	final List<net.officefloor.cloud.cloudformation.LocalStandIn> localStandIns;
 
 	/**
@@ -251,6 +257,13 @@ class Manifest {
 			signIns.add(SignIn.load((Map<String, Object>) item, null));
 		}
 		this.signIns = List.copyOf(signIns);
+		Map<String, java.time.Duration> schedules = new LinkedHashMap<>();
+		for (Object item : (List<Object>) manifest.getOrDefault("Schedules", List.of())) {
+			Map<String, Object> schedule = (Map<String, Object>) item;
+			schedules.put((String) schedule.get("Path"),
+					java.time.Duration.ofMinutes(((Number) schedule.get("Minutes")).longValue()));
+		}
+		this.schedules = java.util.Collections.unmodifiableMap(schedules);
 		List<net.officefloor.cloud.cloudformation.LocalStandIn> standIns = new ArrayList<>();
 		for (Object item : (List<Object>) manifest.getOrDefault("LocalStandIns", List.of())) {
 			standIns.add(net.officefloor.cloud.cloudformation.LocalStandIn.load((Map<String, Object>) item, null));

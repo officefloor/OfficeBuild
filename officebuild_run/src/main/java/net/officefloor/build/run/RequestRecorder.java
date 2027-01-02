@@ -198,6 +198,9 @@ public class RequestRecorder implements FunctionInvoker {
 	@Override
 	public String invoke(String event) throws IOException, InterruptedException {
 		JsonNode request = mapper.readTree(event);
+		if (!request.has("requestContext")) {
+			return this.function.invoke(event); // work on a schedule, so no one's request
+		}
 		String method = request.path("requestContext").path("http").path("method").asString("")
 				.toUpperCase(Locale.ROOT);
 		String path = this.name(method, request.path("rawPath").asString("/"));

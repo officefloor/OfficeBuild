@@ -31,6 +31,7 @@ import net.officefloor.cloud.cloudformation.AfterDeploymentContext;
 import net.officefloor.cloud.cloudformation.CloudFormationTemplate;
 import net.officefloor.cloud.cloudformation.ComponentDefinition;
 import net.officefloor.cloud.cloudformation.FrontDoor;
+import net.officefloor.cloud.cloudformation.Schedules;
 import net.officefloor.cloud.cloudformation.LocalMessage;
 import net.officefloor.cloud.cloudformation.LocalStandInType;
 import net.officefloor.cloud.cloudformation.SeedType;
@@ -197,6 +198,8 @@ public class LocalRunTest {
 						Map.of("LogGroup", CloudFormationTemplate.ref("LogGroupApp")), "Environment",
 						Map.of("Variables", variables)))
 				.notRunLocally();
+		Schedules.of(main).target(main.getComponent(), "FunctionApp", "${AWS::StackName}-app");
+		Schedules.every(main, "/api/schedule/work", Duration.ofHours(1));
 		Path component = directory.resolve("app");
 		Path definition = component.resolve("target/classes").resolve(ComponentDefinition.JAR_ENTRY);
 		Files.createDirectories(definition.getParent());
@@ -286,6 +289,15 @@ public class LocalRunTest {
 			assertTrue(requests.get(requests.size() - 1).endsWith(
 					"\"method\":\"GET\",\"path\":\"/api/orders/{id}\",\"status\":200,\"user\":\"alice\",\"groups\":[\"customer\"]}"),
 					requests.toString());
+
+			// Work on a schedule, which its rule is not there to call, and is no one's request
+			run.getUrl().callSchedule("/api/schedule/work");
+			for (int i = 0; (i < 50) && lines.stream().noneMatch((line) -> line.startsWith("Scheduled ")); i++) {
+				Thread.sleep(100); // its lines come in the background
+			}
+			assertTrue(lines.contains("Scheduled {\"officecloudSchedule\":\"/api/schedule/work\"}"), lines.toString());
+			assertThrows(java.io.IOException.class, () -> run.getUrl().callSchedule("/api/schedule/fails"));
+			assertEquals(requests, Files.readAllLines(directory.resolve("requests.jsonl")));
 
 			// Describes itself for others
 			String described = Files.readString(directory.resolve("work").resolve(LocalRun.RUN_FILE));

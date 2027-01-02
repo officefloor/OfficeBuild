@@ -29,6 +29,14 @@ public class TestHandler {
 
 	public void handleRequest(InputStream input, OutputStream output) throws Exception {
 		String event = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+		if (event.contains("officecloudSchedule")) {
+			System.out.println("Scheduled " + event);
+			if (event.contains("/fails")) {
+				throw new IllegalStateException("Told to fail");
+			}
+			output.write("{\"statusCode\":204}".getBytes(StandardCharsets.UTF_8));
+			return;
+		}
 		Matcher matcher = PATH.matcher(event);
 		String path = matcher.find() ? matcher.group(1) : "";
 		String body;

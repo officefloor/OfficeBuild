@@ -1188,6 +1188,8 @@ public class Deployer {
 
 		private final List<String> signIns;
 
+		private final Map<String, Duration> schedules;
+
 		private final AfterDeploymentContext context;
 
 		private final List<net.officefloor.cloud.cloudformation.LocalStandIn> standIns;
@@ -1195,13 +1197,15 @@ public class Deployer {
 		private final Path seed;
 
 		private LocalResult(Function function, boolean isFrontEnd, List<String> functionPaths,
-				List<SessionLookup> sessionLookups, List<String> signIns, AfterDeploymentContext context,
+				List<SessionLookup> sessionLookups, List<String> signIns, Map<String, Duration> schedules,
+				AfterDeploymentContext context,
 				List<net.officefloor.cloud.cloudformation.LocalStandIn> standIns, Path seed) {
 			this.function = function;
 			this.isFrontEnd = isFrontEnd;
 			this.functionPaths = functionPaths;
 			this.sessionLookups = sessionLookups;
 			this.signIns = signIns;
+			this.schedules = schedules;
 			this.context = context;
 			this.standIns = standIns;
 			this.seed = seed;
@@ -1238,6 +1242,17 @@ public class Deployer {
 		 */
 		public List<String> getSignIns() {
 			return this.signIns;
+		}
+
+		/**
+		 * Obtains the work the application does on a schedule, which AWS calls by a
+		 * rule.
+		 *
+		 * @return How often, by path, such as
+		 *         <code>/api/schedule/payments/check</code>.
+		 */
+		public Map<String, Duration> getSchedules() {
+			return this.schedules;
 		}
 
 		/**
@@ -1414,8 +1429,8 @@ public class Deployer {
 		LocalResult.Function function = localFunction(functions, functionStacks, outputs);
 		this.configuration.progress.accept("Deployed " + this.configuration.application + " to run locally");
 		return new LocalResult(function, isFrontEnd, List.copyOf(functionPaths), manifest.sessionLookups,
-				manifest.signIns.stream().map(net.officefloor.cloud.cloudformation.SignIn::getPath).toList(), context,
-				manifest.localStandIns, seed);
+				manifest.signIns.stream().map(net.officefloor.cloud.cloudformation.SignIn::getPath).toList(),
+				manifest.schedules, context, manifest.localStandIns, seed);
 	}
 
 	/**
@@ -1496,8 +1511,8 @@ public class Deployer {
 				.accept("Serving " + this.configuration.application + " as deployed, at " + this.configuration.emulatorAddress);
 		return new LocalResult(localFunction(functions, functionStacks, outputs), isFrontEnd, List.copyOf(functionPaths),
 				manifest.sessionLookups,
-				manifest.signIns.stream().map(net.officefloor.cloud.cloudformation.SignIn::getPath).toList(), context,
-				manifest.localStandIns, seed);
+				manifest.signIns.stream().map(net.officefloor.cloud.cloudformation.SignIn::getPath).toList(),
+				manifest.schedules, context, manifest.localStandIns, seed);
 	}
 
 	/**
